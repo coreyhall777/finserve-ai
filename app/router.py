@@ -31,6 +31,7 @@ from livekit.agents.llm import RawFunctionTool
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
 
+from .grounding import CustomerStatements
 from .identity import IDENTITY_HEADER, Identity, issue_internal_token
 from .registry import Grant, RouterSpec
 from .validation import InvalidArguments, validate_arguments
@@ -149,6 +150,8 @@ class SessionRouter:
         client_factory: ClientFactory = http_client_factory,
         turn_deadline_s: float = 8.0,
         on_record: Callable[[CallRecord], None] | None = None,
+        on_result: Callable[[str, str, dict[str, Any], Any], None] | None = None,
+        statements: CustomerStatements | None = None,
     ) -> None:
         self.identity = identity
         self.grants = {g.name: g for g in grants}
@@ -156,6 +159,8 @@ class SessionRouter:
         self._client_factory = client_factory
         self._turn_deadline_s = turn_deadline_s
         self._on_record = on_record
+        self._on_result = on_result
+        self._statements = statements
         self._current: TurnState | None = None
 
     # -- turns -------------------------------------------------------------------------
@@ -179,6 +184,21 @@ class SessionRouter:
 
     def _is_live(self, turn: TurnState) -> bool:
         return turn.active and turn is self._current
+
+    async def prefetch(self, router_name: str, operation: str,
+                       arguments: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Session setup lookup made by the application, not the model.
+
+        Uses the same permission, discovery, validation and recording path as model calls,
+        under its own turn. Skipped when the profile does not grant the operation.
+        """
+        grant = self.grants.get(router_name)
+        if grant is None or operation not in grant.operations:
+            return None
+        self.begin_turn(f"setup_{uuid.uuid4().hex[:8]}")
+        await self.handle(router_name, {"action": "list_tools"})
+        return await self.handle(router_name, {"action": "call_tool", "tool_name": operation,
+                                               "arguments": arguments or {}})
 
     # -- tools ---------------------------------------------------------------------------
 
@@ -258,6 +278,12 @@ class SessionRouter:
             return self._finish(
                 turn, grant.name, "call_tool", op, "invalid_arguments", 0.0, keys, detail=str(exc)
             )
+        if ungrounded := self._ungrounded_amounts(arguments):
+            return self._finish(
+                turn, grant.name, "call_tool", op, "invalid_arguments", 0.0, keys,
+                detail=f"{', '.join(ungrounded)}: the customer has not stated this amount in "
+                "this conversation. Ask them for the amount instead of assuming one.",
+            )
 
         # Reads get at most one bounded retry inside the turn deadline. Writes are never
         # retried blindly: the service layer resolves them by idempotency key.
@@ -318,6 +344,11 @@ class SessionRouter:
         result = self._finish(turn, grant.name, "call_tool", op, outcome, started, keys, attempt=attempt)
         result["data"] = envelope["data"]
         result["evidence"] = evidence
+        if self._on_result is not None:
+            try:
+                self._on_result(grant.name, op, arguments, envelope["data"])
+            except Exception:
+                log.exception("result listener failed")
         return result
 
     async def _call_tool(self, grant: Grant, turn: TurnState, op: str, arguments: dict[str, Any]):
@@ -325,6 +356,13 @@ class SessionRouter:
             return await client.call_tool(op, arguments, raise_on_error=False)
 
     # -- helpers -------------------------------------------------------------------------
+
+    def _ungrounded_amounts(self, arguments: dict[str, Any]) -> list[str]:
+        if self._statements is None:
+            return []
+        return [k for k, v in arguments.items()
+                if (k == "amount" or k.endswith("_amount")) and v is not None
+                and not self._statements.amount_stated(v)]
 
     def _headers(self, turn: TurnState) -> dict[str, str]:
         token = issue_internal_token(self.identity, self._token_secret)

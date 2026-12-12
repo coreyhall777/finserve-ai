@@ -28,6 +28,7 @@ class RouterSpec:
     operations: frozenset[str]
     writes: frozenset[str] = field(default_factory=frozenset)
     timeout_s: float = 3.0
+    capability: str = ""
 
     @property
     def url(self) -> str:
@@ -57,6 +58,7 @@ ROUTERS: dict[str, RouterSpec] = {
     for spec in [
         RouterSpec(
             name="crm_mcp",
+            capability="the customer profile and product list",
             url_env="CRM_MCP_URL",
             description=(
                 "Read the signed-in customer's verified profile and the list of products they "
@@ -69,12 +71,14 @@ ROUTERS: dict[str, RouterSpec] = {
         ),
         RouterSpec(
             name="loan_mcp",
+            capability="loan balances, EMIs, quotes and simulations",
             url_env="LOAN_MCP_URL",
             description=(
                 "Read this customer's loan terms and calculate loan figures: outstanding "
                 "principal, rate, EMI, next due date, why a scheduled EMI changed, part-"
-                "prepayment simulations and foreclosure quotes with charges. Use for any "
-                "customer-specific loan figure or what-if calculation. Needs a loan reference "
+                "prepayment simulations, and foreclosure quotes that say whether this customer "
+                "is eligible to foreclose and whether a charge applies. Use for any "
+                "customer-specific loan figure, eligibility or what-if calculation. Needs a loan reference "
                 "and, for simulations, an amount. Does not list actual debits (use payment_mcp) "
                 "and quotes never make a payment. " + DISCOVERY_RULE
             ),
@@ -84,19 +88,22 @@ ROUTERS: dict[str, RouterSpec] = {
         ),
         RouterSpec(
             name="policy_mcp",
+            capability="product policies and how-to instructions",
             url_env="POLICY_MCP_URL",
             description=(
                 "Search the product policies in effect: terms, fees, eligibility rules, and "
                 "instructions customers can follow themselves. Use when the customer asks how "
                 "something works, what a rule says or how to do something on their own, for "
                 "example 'how do I check a failed payment'. Has no personal account data and "
-                "cannot calculate customer-specific figures (use loan_mcp). " + DISCOVERY_RULE
+                "cannot say whether a rule applies to this customer's own loan or calculate "
+                "their figures; loan_mcp applies the policy to their loan. " + DISCOVERY_RULE
             ),
             operations=frozenset({"search_policy", "get_terms"}),
             timeout_s=2.5,
         ),
         RouterSpec(
             name="payment_mcp",
+            capability="payment records and failed debits",
             url_env="PAYMENT_MCP_URL",
             description=(
                 "Read this customer's actual loan debits: amounts, dates, status and failure "
@@ -109,6 +116,7 @@ ROUTERS: dict[str, RouterSpec] = {
         ),
         RouterSpec(
             name="service_mcp",
+            capability="disputes and service requests",
             url_env="SERVICE_MCP_URL",
             description=(
                 "Raise and track service requests for any product: prepare a dispute for a loan "
@@ -123,6 +131,7 @@ ROUTERS: dict[str, RouterSpec] = {
         ),
         RouterSpec(
             name="card_mcp",
+            capability="credit card balances and transactions",
             url_env="CARD_MCP_URL",
             description=(
                 "Read this customer's credit card balance, limit, due date and posted card "
@@ -154,6 +163,17 @@ PROFILES: dict[str, dict[str, frozenset[str]]] = {
     # Read-only servicing: every lookup, no dispute writes. Operation-level restriction.
     "read_only": {**_LOAN_SERVICING, "service_mcp": frozenset({"get_request"})},
 }
+
+
+def unavailable_capabilities(profile: str) -> list[str]:
+    """Plain-language capabilities this profile lacks, stated so the model can say so."""
+    granted = PROFILES[profile]
+    missing = [spec.capability for name, spec in ROUTERS.items() if name not in granted]
+    for name, ops in granted.items():
+        absent = ROUTERS[name].operations - ops
+        if name == "service_mcp" and {"prepare_dispute", "submit_dispute"} <= absent:
+            missing.append("raising disputes")
+    return missing
 
 
 def allowed_grants(profile: str) -> list[Grant]:

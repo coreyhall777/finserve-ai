@@ -4,8 +4,9 @@ Loan servicing assistant for the Blue Machines FDE assessment: one LiveKit conve
 across text and voice, with evidence gathered from simulated enterprise systems through
 permissioned MCP routers. All data is fictional and no money moves.
 
-Design: see the architecture document supplied with the assessment. Build status: step 1
-(live integration) is in progress.
+Design: see the architecture document supplied with the assessment. Build status: steps 1-3
+(live integration, enterprise fixtures, routing) complete; see `docs/results/` for the
+live routing evaluation.
 
 ## Run
 
@@ -26,8 +27,9 @@ tests pass; starting a conversation returns "LiveKit is not configured".
 # Deterministic: router contract, validation, MCP servers, identity, faults. No model calls.
 docker compose run --rm --no-deps api pytest -q
 
-# Live routing evaluation (paid LiveKit Inference calls), added in step 3.
+# Live routing evaluation (paid LiveKit Inference calls through LiveKit Cloud).
 docker compose run --rm --no-deps api pytest -m live
+docker compose run --rm --no-deps -e ROUTING_REPEATS=2 api python -m evals.routing > docs/results/routing.json
 ```
 
 ## Services
@@ -37,7 +39,7 @@ docker compose run --rm --no-deps api pytest -m live
 | frontend | Next.js customer app; proxies `/api` to FastAPI on the private network |
 | api | Demo sign-in, room tokens with signed agent dispatch, customer views |
 | agent | LiveKit AgentSession; STT, LLM and TTS through LiveKit Inference |
-| mcp-payment | FastMCP payments adapter (other domains added in step 2) |
+| mcp-crm, -loan, -policy, -payment, -service, -card | Six FastMCP adapters (Streamable HTTP, private network) |
 | mock-api | Simulated enterprise systems with latency and failure injection |
 | db / db-init | PostgreSQL with synthetic fixtures, reloaded on every start |
 

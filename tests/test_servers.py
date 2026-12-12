@@ -125,7 +125,7 @@ async def test_get_loans_lists_both_loans():
 
 async def test_compare_emi_returns_documented_rate_reset():
     result = await op(router_for(PRIYA), "loan_mcp", "compare_emi", product_id="ln_P4x8q2")
-    c = result["data"]
+    c = result["data"][0]
     assert (c["previous"]["scheduled_emi"], c["current"]["scheduled_emi"]) == ("15653.41", "15810.24")
     assert c["difference"] == "156.83"
     assert c["cause"]["event_type"] == "rate_reset"
@@ -136,7 +136,13 @@ async def test_compare_emi_returns_documented_rate_reset():
 
 async def test_compare_emi_without_change_has_no_cause():
     result = await op(router_for(PRIYA), "loan_mcp", "compare_emi", product_id="ln_H2m6t1")
-    assert result["data"]["difference"] == "0.00" and result["data"]["cause"] is None
+    assert result["data"][0]["difference"] == "0.00" and result["data"][0]["cause"] is None
+
+
+async def test_compare_emi_all_loans_puts_changed_first():
+    data = (await op(router_for(PRIYA), "loan_mcp", "compare_emi"))["data"]
+    assert [c["product_id"] for c in data] == ["ln_P4x8q2", "ln_H2m6t1"]
+    assert data[0]["cause"]["event_type"] == "rate_reset"
 
 
 async def test_prepayment_simulation_floating_loan():
@@ -164,13 +170,19 @@ async def test_prepayment_full_balance_is_redirected_to_foreclosure():
     assert result["outcome"] == "server_error" and "payoff_required" in result["detail"]
 
 
+async def test_foreclosure_quotes_for_all_loans():
+    quotes = (await op(router_for(PRIYA), "loan_mcp", "get_foreclosure_quote"))["data"]
+    by_loan = {q["product_id"]: q["charge_free"] for q in quotes}
+    assert by_loan == {"ln_P4x8q2": True, "ln_H2m6t1": False}
+
+
 async def test_foreclosure_quotes():
     r = router_for(PRIYA)
-    floating = (await op(r, "loan_mcp", "get_foreclosure_quote", product_id="ln_P4x8q2"))["data"]
+    floating = (await op(r, "loan_mcp", "get_foreclosure_quote", product_id="ln_P4x8q2"))["data"][0]
     assert floating["eligible"] and floating["charge_free"]
     assert Decimal(floating["total_payoff"]) == (Decimal(floating["outstanding_principal"])
                                                  + Decimal(floating["accrued_interest"]))
-    fixed = (await op(r, "loan_mcp", "get_foreclosure_quote", product_id="ln_H2m6t1"))["data"]
+    fixed = (await op(r, "loan_mcp", "get_foreclosure_quote", product_id="ln_H2m6t1"))["data"][0]
     assert fixed["eligible"] and not fixed["charge_free"]
     assert fixed["installments_until_charge_free"] == 14
 

@@ -172,6 +172,13 @@ def test_profiles_resolve_grants():
         allowed_grants("superuser")
 
 
+def test_unavailable_capabilities_are_stated():
+    from app.registry import unavailable_capabilities
+    assert unavailable_capabilities("loan_cards") == []
+    assert "payment records and failed debits" in unavailable_capabilities("policy_only")
+    assert "raising disputes" in unavailable_capabilities("read_only")
+
+
 def test_tools_are_one_per_granted_router(router):
     tools = router.tools()
     assert [t.info.name for t in tools] == ["payment_mcp"]

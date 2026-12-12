@@ -25,12 +25,19 @@ async def get_loan(
 
 
 @server.tool
-async def compare_emi(product_id: ProductId) -> dict:
-    """Explain a change in scheduled EMI for one loan: compares the previous and current
-    scheduled installments and returns the documented cause, such as a rate reset, with the
-    policy clause applied. Covers scheduled amounts only, not actual debits."""
-    body = await backend("GET", f"/loans/{product_id}/emi-comparison")
-    return envelope(body["comparison"], body.get("evidence"), empty=False)
+async def compare_emi(
+    product_id: Annotated[str | None, Field(description="Loan reference. Omit to compare every "
+                                                        "loan the customer holds.")] = None,
+) -> dict:
+    """Explain a change in scheduled EMI: compares the previous and current scheduled
+    installments and returns the documented cause, such as a rate reset, with the policy
+    clause applied. Omit product_id to check all of the customer's loans; loans whose EMI
+    changed come first. Covers scheduled amounts only, not actual debits."""
+    if product_id:
+        body = await backend("GET", f"/loans/{product_id}/emi-comparison")
+        return envelope([body["comparison"]], body.get("evidence"), empty=False)
+    body = await backend("GET", "/loans/emi-comparisons")
+    return envelope(body["comparisons"], body.get("evidence"))
 
 
 @server.tool
@@ -47,12 +54,19 @@ async def simulate_prepayment(
 
 
 @server.tool
-async def get_foreclosure_quote(product_id: ProductId) -> dict:
-    """Check eligibility and charges for closing one loan in full today: whether foreclosure
+async def get_foreclosure_quote(
+    product_id: Annotated[str | None, Field(description="Loan reference. Omit to quote every "
+                                                        "loan the customer holds.")] = None,
+) -> dict:
+    """Check eligibility and charges for closing a loan in full today: whether foreclosure
     is allowed and charge-free, the foreclosure charge, accrued interest and total payoff
-    under the applicable policy. An informational quote; it does not make a payment."""
-    body = await backend("GET", f"/loans/{product_id}/foreclosure-quote")
-    return envelope(body["quote"], body.get("evidence"), empty=False)
+    under the applicable policy. Omit product_id to answer for all of the customer's loans.
+    An informational quote; it does not make a payment."""
+    if product_id:
+        body = await backend("GET", f"/loans/{product_id}/foreclosure-quote")
+        return envelope([body["quote"]], body.get("evidence"), empty=False)
+    body = await backend("GET", "/loans/foreclosure-quotes")
+    return envelope(body["quotes"], body.get("evidence"))
 
 
 if __name__ == "__main__":

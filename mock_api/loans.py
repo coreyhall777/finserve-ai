@@ -63,6 +63,21 @@ async def effective_installments(product_id: str, version: int) -> list[dict[str
         "order by installment_no, schedule_version desc", product_id, version)
 
 
+@router.get("/emi-comparisons")
+async def emi_comparisons(who: Annotated[Identity, Depends(caller)]) -> dict[str, Any]:
+    """Comparisons for every loan the customer holds, changed loans first."""
+    loans = await fetch_all(
+        "select l.product_id from loans l join products p on p.id = l.product_id "
+        "where p.customer_id = %s order by l.product_id", who.customer_id)
+    comparisons, ev = [], []
+    for row in loans:
+        one = await emi_comparison(row["product_id"], who)
+        comparisons.append(one["comparison"])
+        ev.extend(one["evidence"])
+    comparisons.sort(key=lambda c: c["difference"] == "0.00")
+    return {"comparisons": comparisons, "evidence": ev}
+
+
 @router.get("/{product_id}/emi-comparison")
 async def emi_comparison(product_id: str, who: Annotated[Identity, Depends(caller)]) -> dict[str, Any]:
     """Previous vs current scheduled installment, with the documented cause if any."""
@@ -136,6 +151,20 @@ async def prepayment_simulation(product_id: str, body: PrepaymentBody,
     except CalculationError as exc:
         raise HTTPException(422, f"{exc.code}: {exc}") from exc
     return {"simulation": jsonable({**base, "eligible": True, **sim}), "evidence": ev}
+
+
+@router.get("/foreclosure-quotes")
+async def foreclosure_quotes(who: Annotated[Identity, Depends(caller)]) -> dict[str, Any]:
+    """Quotes for every loan the customer holds (customer-level eligibility questions)."""
+    loans = await fetch_all(
+        "select l.product_id from loans l join products p on p.id = l.product_id "
+        "where p.customer_id = %s order by l.product_id", who.customer_id)
+    quotes, ev = [], []
+    for row in loans:
+        one = await foreclosure_quote(row["product_id"], who)
+        quotes.append(one["quote"])
+        ev.extend(one["evidence"])
+    return {"quotes": quotes, "evidence": ev}
 
 
 @router.get("/{product_id}/foreclosure-quote")

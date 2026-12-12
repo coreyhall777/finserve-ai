@@ -14,9 +14,11 @@ from livekit import rtc
 from livekit.agents import Agent, AgentServer, AgentSession, JobContext, cli, inference, llm, room_io
 
 from .config import SYSTEM_PROMPT_PATH, settings
+from .grounding import CustomerStatements
 from .identity import Identity
-from .registry import allowed_grants
+from .registry import allowed_grants, unavailable_capabilities
 from .router import CallRecord, SessionRouter
+from .session_state import SessionReferences
 from .telemetry import setup_telemetry
 
 log = logging.getLogger("finserve.agent")
@@ -29,21 +31,27 @@ RPC_SET_MODE = "finserve.set_mode"
 class FinServeAgent(Agent):
     """Loan servicing agent. Tools are the routers granted to the session's profile."""
 
-    def __init__(self, router: SessionRouter, publisher: "UiPublisher") -> None:
-        super().__init__(
-            instructions=SYSTEM_PROMPT_PATH.read_text(encoding="utf-8"),
-            tools=router.tools(),
-        )
+    def __init__(self, router: SessionRouter, publisher: "UiPublisher",
+                 refs: SessionReferences, statements: CustomerStatements) -> None:
+        self._base_instructions = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
+        super().__init__(instructions=self._compose_instructions(refs), tools=router.tools())
         self._router = router
         self._ui = publisher
+        self._refs = refs
+        self._statements = statements
 
-    async def _start_turn(self, channel: str) -> str:
+    def _compose_instructions(self, refs: SessionReferences) -> str:
+        return f"{self._base_instructions}\n\n# Session context\n\n{refs.render()}"
+
+    async def _start_turn(self, channel: str, text: str) -> str:
         """Begin a new turn: invalidate the old one and drop earlier tool traffic.
 
         Removing earlier list_tools/call_tool items keeps the model from reusing stale
         discovery (the router would reject it anyway) and keeps the context small.
         """
+        self._statements.observe(text)
         turn = self._router.begin_turn()
+        await self.update_instructions(self._compose_instructions(self._refs))
         await self.update_chat_ctx(self.chat_ctx.copy(exclude_function_call=True))
         self._ui.send(TOPIC_TURN, {"turn_id": turn.turn_id, "channel": channel})
         return turn.turn_id
@@ -51,10 +59,10 @@ class FinServeAgent(Agent):
     async def on_user_turn_completed(
         self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage
     ) -> None:
-        # Voice path. turn_ctx is this generation's copy of the context; trim it as well.
-        await self._start_turn("voice")
-        trimmed = turn_ctx.copy(exclude_function_call=True)
-        turn_ctx.items[:] = trimmed.items
+        # Voice path. turn_ctx is this generation's copy of the context, taken before the
+        # hook; replace it with the refreshed instructions and trimmed history.
+        await self._start_turn("voice", new_message.text_content or "")
+        turn_ctx.items[:] = self.chat_ctx.copy(exclude_function_call=True).items
 
     async def on_text_input(self, session: AgentSession, ev: room_io.TextInputEvent) -> None:
         # Text path: a typed message replaces whatever the agent is doing.
@@ -62,11 +70,11 @@ class FinServeAgent(Agent):
         if claim is not None:
             async with claim():
                 await session.interrupt()
-                await self._start_turn("text")
+                await self._start_turn("text", ev.text)
                 session.generate_reply(user_input=ev.text)
         else:  # pragma: no cover - fallback if the private API changes
             await session.interrupt()
-            await self._start_turn("text")
+            await self._start_turn("text", ev.text)
             session.generate_reply(user_input=ev.text)
 
 
@@ -111,14 +119,21 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await ctx.connect()
     publisher = UiPublisher(ctx.room, customer_identity)
+    refs = SessionReferences(cfg.demo_date, unavailable_capabilities(identity.profile))
+    statements = CustomerStatements()
     router = SessionRouter(
         identity,
         allowed_grants(identity.profile),
         token_secret=cfg.internal_token_secret,
         turn_deadline_s=cfg.turn_deadline_s,
         on_record=publisher.record,
+        on_result=refs.observe,
+        statements=statements,
     )
-    agent = FinServeAgent(router, publisher)
+    # Session setup: the customer's product list, like the dashboard header. Done by the
+    # application through the same permissioned router; skipped if CRM is not granted.
+    await router.prefetch("crm_mcp", "list_products")
+    agent = FinServeAgent(router, publisher, refs, statements)
 
     session: AgentSession = AgentSession(
         stt=inference.STT(cfg.stt_model, language="en"),
