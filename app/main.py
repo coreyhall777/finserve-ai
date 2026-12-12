@@ -32,7 +32,7 @@ ROOM_TOKEN_TTL = timedelta(minutes=15)
 # profile. Disabled unless DEMO_MODE=true.
 DEMO_ACCOUNTS: dict[str, dict[str, str]] = {
     "priya": {"customer_id": "cus_A7k2p9", "profile": "loan_full"},
-    "arjun": {"customer_id": "cus_B3n8r5", "profile": "loan_full"},
+    "arjun": {"customer_id": "cus_B3n8r5", "profile": "loan_cards"},
     "neha": {"customer_id": "cus_C9v4s2", "profile": "policy_only"},
 }
 

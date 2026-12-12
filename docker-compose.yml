@@ -9,7 +9,12 @@ x-python: &python
   environment: &python-env
     DATABASE_URL: postgresql://finserve:finserve@db:5432/finserve
     MOCK_API_URL: http://mock-api:8200
+    CRM_MCP_URL: http://mcp-crm:8101/mcp
+    LOAN_MCP_URL: http://mcp-loan:8102/mcp
+    POLICY_MCP_URL: http://mcp-policy:8103/mcp
     PAYMENT_MCP_URL: http://mcp-payment:8104/mcp
+    SERVICE_MCP_URL: http://mcp-service:8105/mcp
+    CARD_MCP_URL: http://mcp-card:8106/mcp
   restart: unless-stopped
 
 services:
@@ -43,12 +48,52 @@ services:
       db-init:
         condition: service_completed_successfully
 
+  mcp-crm:
+    <<: *python
+    command: ["python", "-m", "servers.crm"]
+    environment:
+      <<: *python-env
+      CRM_MCP_PORT: "8101"
+    depends_on: [mock-api]
+
+  mcp-loan:
+    <<: *python
+    command: ["python", "-m", "servers.loan"]
+    environment:
+      <<: *python-env
+      LOAN_MCP_PORT: "8102"
+    depends_on: [mock-api]
+
+  mcp-policy:
+    <<: *python
+    command: ["python", "-m", "servers.policy"]
+    environment:
+      <<: *python-env
+      POLICY_MCP_PORT: "8103"
+    depends_on: [mock-api]
+
   mcp-payment:
     <<: *python
     command: ["python", "-m", "servers.payment"]
     environment:
       <<: *python-env
       PAYMENT_MCP_PORT: "8104"
+    depends_on: [mock-api]
+
+  mcp-service:
+    <<: *python
+    command: ["python", "-m", "servers.service"]
+    environment:
+      <<: *python-env
+      SERVICE_MCP_PORT: "8105"
+    depends_on: [mock-api]
+
+  mcp-card:
+    <<: *python
+    command: ["python", "-m", "servers.card"]
+    environment:
+      <<: *python-env
+      CARD_MCP_PORT: "8106"
     depends_on: [mock-api]
 
   api:
@@ -61,7 +106,7 @@ services:
   agent:
     <<: *python
     command: ["python", "-m", "app.agent", "start"]
-    depends_on: [mcp-payment, api]
+    depends_on: [mcp-crm, mcp-loan, mcp-policy, mcp-payment, mcp-service, mcp-card, api]
 
   frontend:
     build: ./frontend

@@ -33,7 +33,7 @@ FORBIDDEN_KEYS = frozenset(
     }
 )
 _URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
-_ID_RE = re.compile(r"^[a-z]{2,5}_[A-Za-z0-9]{4,40}$")
+_ID_RE = re.compile(r"^[A-Za-z]{2,5}[_-][A-Za-z0-9_-]{3,40}$")
 MAX_AMOUNT = Decimal("100000000")  # ₹10 crore: far above any fixture, blocks absurd input
 
 

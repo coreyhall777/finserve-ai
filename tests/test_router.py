@@ -161,8 +161,13 @@ async def test_records_exclude_argument_values(router, fake):
 
 
 def test_profiles_resolve_grants():
-    assert [g.name for g in allowed_grants("loan_full")] == ["payment_mcp"]
-    assert allowed_grants("policy_only") == []
+    assert {g.name for g in allowed_grants("loan_full")} == {
+        "crm_mcp", "loan_mcp", "policy_mcp", "payment_mcp", "service_mcp"}
+    assert {g.name for g in allowed_grants("loan_cards")} == {
+        "crm_mcp", "loan_mcp", "policy_mcp", "payment_mcp", "service_mcp", "card_mcp"}
+    assert [g.name for g in allowed_grants("policy_only")] == ["policy_mcp"]
+    read_only = {g.name: g.operations for g in allowed_grants("read_only")}
+    assert read_only["service_mcp"] == {"get_request"}
     with pytest.raises(UnknownProfile):
         allowed_grants("superuser")
 

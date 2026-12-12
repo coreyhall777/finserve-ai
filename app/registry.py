@@ -56,28 +56,103 @@ ROUTERS: dict[str, RouterSpec] = {
     spec.name: spec
     for spec in [
         RouterSpec(
+            name="crm_mcp",
+            url_env="CRM_MCP_URL",
+            description=(
+                "Read the signed-in customer's verified profile and the list of products they "
+                "hold, with product references and masked labels. Use to identify which loan or "
+                "card the customer means. Cannot report balances, loan terms or payments (use "
+                "loan_mcp, card_mcp or payment_mcp). " + DISCOVERY_RULE
+            ),
+            operations=frozenset({"get_profile", "list_products"}),
+            timeout_s=2.0,
+        ),
+        RouterSpec(
+            name="loan_mcp",
+            url_env="LOAN_MCP_URL",
+            description=(
+                "Read this customer's loan terms and calculate loan figures: outstanding "
+                "principal, rate, EMI, next due date, why a scheduled EMI changed, part-"
+                "prepayment simulations and foreclosure quotes with charges. Use for any "
+                "customer-specific loan figure or what-if calculation. Needs a loan reference "
+                "and, for simulations, an amount. Does not list actual debits (use payment_mcp) "
+                "and quotes never make a payment. " + DISCOVERY_RULE
+            ),
+            operations=frozenset({"get_loan", "compare_emi", "simulate_prepayment",
+                                  "get_foreclosure_quote"}),
+            timeout_s=3.0,
+        ),
+        RouterSpec(
+            name="policy_mcp",
+            url_env="POLICY_MCP_URL",
+            description=(
+                "Search the product policies in effect: terms, fees, eligibility rules, and "
+                "instructions customers can follow themselves. Use when the customer asks how "
+                "something works, what a rule says or how to do something on their own, for "
+                "example 'how do I check a failed payment'. Has no personal account data and "
+                "cannot calculate customer-specific figures (use loan_mcp). " + DISCOVERY_RULE
+            ),
+            operations=frozenset({"search_policy", "get_terms"}),
+            timeout_s=2.5,
+        ),
+        RouterSpec(
             name="payment_mcp",
             url_env="PAYMENT_MCP_URL",
             description=(
-                "Read this customer's actual loan debits: amounts, dates, status and "
-                "failure reasons for a period. Use when the customer wants you to look up "
-                "their payments, including failed ones. Cannot explain how payments or "
-                "mandates work and cannot file disputes. " + DISCOVERY_RULE
+                "Read this customer's actual loan debits: amounts, dates, status and failure "
+                "reasons for a period. Use when the customer wants you to look up their "
+                "payments, including failed ones. Cannot explain how payments or mandates work "
+                "(use policy_mcp) and cannot file disputes (use service_mcp). " + DISCOVERY_RULE
             ),
             operations=frozenset({"list_payments", "get_payment"}),
+            timeout_s=3.0,
+        ),
+        RouterSpec(
+            name="service_mcp",
+            url_env="SERVICE_MCP_URL",
+            description=(
+                "Raise and track service requests for any product: prepare a dispute for a loan "
+                "payment or card transaction, file it after the customer confirms, and check "
+                "request status. Needs a payment or transaction reference from a lookup. Filing "
+                "requires the customer's recorded confirmation. Does not look up payments or "
+                "transactions itself (use payment_mcp or card_mcp first). " + DISCOVERY_RULE
+            ),
+            operations=frozenset({"prepare_dispute", "submit_dispute", "get_request"}),
+            writes=frozenset({"prepare_dispute", "submit_dispute"}),
+            timeout_s=4.0,
+        ),
+        RouterSpec(
+            name="card_mcp",
+            url_env="CARD_MCP_URL",
+            description=(
+                "Read this customer's credit card balance, limit, due date and posted card "
+                "transactions with their references. Use for card questions and to find a card "
+                "transaction to dispute. Does not cover loan debits (use payment_mcp); disputes "
+                "are filed through service_mcp. " + DISCOVERY_RULE
+            ),
+            operations=frozenset({"get_card", "list_transactions"}),
             timeout_s=3.0,
         ),
     ]
 }
 
+_LOAN_SERVICING: dict[str, frozenset[str]] = {
+    "crm_mcp": ROUTERS["crm_mcp"].operations,
+    "loan_mcp": ROUTERS["loan_mcp"].operations,
+    "policy_mcp": ROUTERS["policy_mcp"].operations,
+    "payment_mcp": ROUTERS["payment_mcp"].operations,
+    "service_mcp": ROUTERS["service_mcp"].operations,
+}
 
 PROFILES: dict[str, dict[str, frozenset[str]]] = {
     # Customer A: loan servicing.
-    "loan_full": {
-        "payment_mcp": frozenset({"list_payments", "get_payment"}),
-    },
-    # Restricted profile used to prove that an absent capability is never reached.
-    "policy_only": {},
+    "loan_full": dict(_LOAN_SERVICING),
+    # Customer B: loan servicing plus the card product (second workflow, same platform).
+    "loan_cards": {**_LOAN_SERVICING, "card_mcp": ROUTERS["card_mcp"].operations},
+    # Restricted: product policy only. Proves an absent capability is never reached.
+    "policy_only": {"policy_mcp": ROUTERS["policy_mcp"].operations},
+    # Read-only servicing: every lookup, no dispute writes. Operation-level restriction.
+    "read_only": {**_LOAN_SERVICING, "service_mcp": frozenset({"get_request"})},
 }
 
 

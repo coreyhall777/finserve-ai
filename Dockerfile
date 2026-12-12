@@ -21,6 +21,7 @@ COPY domains ./domains
 COPY mock_api ./mock_api
 COPY db ./db
 COPY tests ./tests
+COPY evals ./evals
 
 # Pre-fetch local model files used by the agent (VAD / turn-detector fallback).
 RUN python -m app.agent download-files || echo "no model files to download"
