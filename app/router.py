@@ -1,0 +1,420 @@
+"""Local MCP routers: discovery, validation, execution and call recording.
+
+Contract (MCP-Routing-Test-Project §4, kept intact):
+  * One local tool per allowed router, all sharing the RouterInput schema.
+  * list_tools returns only the operations this profile may use and records them as
+    discovered for the current turn.
+  * call_tool requires the operation to be both allowed and discovered on this router,
+    validates arguments, then calls the fixed server URL bound to the router.
+  * Every attempt is recorded as {router, action, operation, outcome}.
+
+FinServe adaptations (approved): state is scoped per conversation turn rather than per
+HTTP request, identity travels as a signed header, and outcomes distinguish an empty
+result from a timeout, an unreachable service and a server-reported error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from livekit.agents import function_tool
+from livekit.agents.llm import RawFunctionTool
+from opentelemetry import trace
+from pydantic import BaseModel, Field, ValidationError
+
+from .identity import IDENTITY_HEADER, Identity, issue_internal_token
+from .registry import Grant, RouterSpec
+from .validation import InvalidArguments, validate_arguments
+
+log = logging.getLogger("finserve.router")
+tracer = trace.get_tracer("finserve.router")
+
+Outcome = Literal[
+    "ok",
+    "empty",
+    "not_permitted",
+    "unknown_operation",
+    "not_discovered",
+    "invalid_arguments",
+    "timeout",
+    "unavailable",
+    "server_error",
+    "stale_turn",
+]
+RETRYABLE: frozenset[str] = frozenset({"timeout", "unavailable"})
+
+
+class RouterInput(BaseModel):
+    """The guide's router input schema, shared by every router."""
+
+    action: Literal["list_tools", "call_tool"]
+    tool_name: str = ""
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+ROUTER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["list_tools", "call_tool"],
+            "description": "list_tools to discover this router's operations for this turn; "
+            "call_tool to run one discovered operation.",
+        },
+        "tool_name": {
+            "type": "string",
+            "description": "For call_tool: an operation name returned by list_tools.",
+        },
+        "arguments": {
+            "type": "object",
+            "description": "For call_tool: arguments matching the operation's input schema.",
+        },
+    },
+    "required": ["action"],
+}
+
+GUIDANCE: dict[str, str] = {
+    "empty": "The lookup succeeded and found no matching records. Say so plainly.",
+    "timeout": "The lookup timed out. This information is unknown; do not guess it.",
+    "unavailable": "The service could not be reached. This information is unknown; do not guess it.",
+    "server_error": "The service reported an error. Explain the limitation; do not guess.",
+    "not_discovered": "Call list_tools on this router in this turn before call_tool.",
+    "not_permitted": "This operation is not available to this customer. Explain that it is unavailable.",
+    "unknown_operation": "No such operation on this router. Use a name returned by list_tools.",
+    "invalid_arguments": "Arguments were rejected. Correct them, or ask the customer for the missing detail.",
+    "stale_turn": "This request belongs to an earlier turn the customer replaced. Ignore it.",
+}
+
+
+@dataclass
+class CallRecord:
+    turn_id: str
+    router: str
+    action: str
+    operation: str | None
+    outcome: str
+    duration_ms: int
+    attempt: int = 1
+    arg_keys: list[str] = field(default_factory=list)
+
+    def public(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TurnState:
+    turn_id: str
+    deadline_s: float
+    started_at: float = field(default_factory=time.monotonic)
+    discovered: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    calls: list[CallRecord] = field(default_factory=list)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    active: bool = True
+
+    def remaining(self) -> float:
+        return self.deadline_s - (time.monotonic() - self.started_at)
+
+
+ClientFactory = Callable[[RouterSpec, dict[str, str]], Client]
+
+
+def http_client_factory(spec: RouterSpec, headers: dict[str, str]) -> Client:
+    """Default factory: Streamable HTTP to the URL fixed in configuration."""
+    return Client(StreamableHttpTransport(spec.url, headers=headers))
+
+
+class SessionRouter:
+    """Router state for one authenticated conversation.
+
+    Discovery and call records live on a TurnState. Starting a new turn deactivates the
+    previous one, so discovery never carries into a later turn and late results from a
+    superseded turn are reported as stale instead of reaching the customer.
+    """
+
+    def __init__(
+        self,
+        identity: Identity,
+        grants: list[Grant],
+        *,
+        token_secret: str,
+        client_factory: ClientFactory = http_client_factory,
+        turn_deadline_s: float = 8.0,
+        on_record: Callable[[CallRecord], None] | None = None,
+    ) -> None:
+        self.identity = identity
+        self.grants = {g.name: g for g in grants}
+        self._token_secret = token_secret
+        self._client_factory = client_factory
+        self._turn_deadline_s = turn_deadline_s
+        self._on_record = on_record
+        self._current: TurnState | None = None
+
+    # -- turns -------------------------------------------------------------------------
+
+    @property
+    def current(self) -> TurnState | None:
+        return self._current
+
+    def begin_turn(self, turn_id: str | None = None) -> TurnState:
+        if self._current is not None:
+            self._current.active = False
+        self._current = TurnState(
+            turn_id=turn_id or f"turn_{uuid.uuid4().hex[:12]}",
+            deadline_s=self._turn_deadline_s,
+        )
+        return self._current
+
+    def _turn(self) -> TurnState:
+        # A tool call outside a user turn (for example a greeting) gets its own turn.
+        return self._current if self._current is not None else self.begin_turn()
+
+    def _is_live(self, turn: TurnState) -> bool:
+        return turn.active and turn is self._current
+
+    # -- tools ---------------------------------------------------------------------------
+
+    def tools(self) -> list[RawFunctionTool]:
+        return [build_router_tool(grant, self) for grant in self.grants.values()]
+
+    async def handle(self, router_name: str, raw_arguments: dict[str, Any]) -> dict[str, Any]:
+        grant = self.grants.get(router_name)
+        turn = self._turn()
+        if grant is None:  # defensive: the model only sees granted routers
+            return self._finish(turn, router_name, "call_tool", None, "not_permitted", 0.0, [])
+
+        args = dict(raw_arguments)
+        if isinstance(args.get("arguments"), str):
+            try:
+                args["arguments"] = json.loads(args["arguments"] or "{}")
+            except json.JSONDecodeError:
+                pass
+        try:
+            inp = RouterInput.model_validate(args)
+        except ValidationError as exc:
+            return self._finish(
+                turn, grant.name, str(args.get("action")), None, "invalid_arguments", 0.0, [],
+                detail=exc.errors()[0]["msg"],
+            )
+
+        if inp.action == "list_tools":
+            return await self._discover(grant, turn)
+        return await self._execute(grant, turn, inp)
+
+    # -- discovery -----------------------------------------------------------------------
+
+    async def _discover(self, grant: Grant, turn: TurnState) -> dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            tools = await asyncio.wait_for(
+                self._list_tools(grant, turn), timeout=self._timeout(grant, turn)
+            )
+        except TimeoutError:
+            return self._finish(turn, grant.name, "list_tools", None, "timeout", started, [])
+        except Exception as exc:  # connection refused, protocol errors
+            log.warning("discovery failed router=%s error=%s", grant.name, type(exc).__name__)
+            return self._finish(turn, grant.name, "list_tools", None, "unavailable", started, [])
+
+        if not self._is_live(turn):
+            return self._finish(turn, grant.name, "list_tools", None, "stale_turn", started, [])
+
+        allowed = [t for t in tools if t.name in grant.operations]
+        turn.discovered[grant.name] = {t.name: t.inputSchema for t in allowed}
+        catalog = [
+            {"name": t.name, "description": t.description or "", "input_schema": t.inputSchema}
+            for t in allowed
+        ]
+        result = self._finish(turn, grant.name, "list_tools", None, "ok", started, [])
+        result["operations"] = catalog
+        return result
+
+    async def _list_tools(self, grant: Grant, turn: TurnState) -> list[Any]:
+        async with self._client_factory(grant.spec, self._headers(turn)) as client:
+            return await client.list_tools()
+
+    # -- execution -----------------------------------------------------------------------
+
+    async def _execute(self, grant: Grant, turn: TurnState, inp: RouterInput) -> dict[str, Any]:
+        op = inp.tool_name
+        keys = sorted(inp.arguments)
+        if op not in grant.spec.operations:
+            return self._finish(turn, grant.name, "call_tool", op or None, "unknown_operation", 0.0, keys)
+        if op not in grant.operations:
+            return self._finish(turn, grant.name, "call_tool", op, "not_permitted", 0.0, keys)
+        schema = turn.discovered.get(grant.name, {}).get(op)
+        if schema is None:
+            return self._finish(turn, grant.name, "call_tool", op, "not_discovered", 0.0, keys)
+        try:
+            arguments = validate_arguments(schema, inp.arguments)
+        except InvalidArguments as exc:
+            return self._finish(
+                turn, grant.name, "call_tool", op, "invalid_arguments", 0.0, keys, detail=str(exc)
+            )
+
+        # Reads get at most one bounded retry inside the turn deadline. Writes are never
+        # retried blindly: the service layer resolves them by idempotency key.
+        max_attempts = 1 if grant.spec.is_write(op) else 2
+        result: dict[str, Any] = {}
+        for attempt in range(1, max_attempts + 1):
+            result = await self._call_once(grant, turn, op, arguments, keys, attempt)
+            retry = (
+                result["outcome"] in RETRYABLE
+                and attempt < max_attempts
+                and turn.remaining() > grant.spec.timeout_s / 2
+                and self._is_live(turn)
+            )
+            if not retry:
+                break
+        return result
+
+    async def _call_once(
+        self,
+        grant: Grant,
+        turn: TurnState,
+        op: str,
+        arguments: dict[str, Any],
+        keys: list[str],
+        attempt: int,
+    ) -> dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            res = await asyncio.wait_for(
+                self._call_tool(grant, turn, op, arguments), timeout=self._timeout(grant, turn)
+            )
+        except TimeoutError:
+            return self._finish(turn, grant.name, "call_tool", op, "timeout", started, keys, attempt=attempt)
+        except Exception as exc:
+            log.warning("call failed router=%s op=%s error=%s", grant.name, op, type(exc).__name__)
+            return self._finish(turn, grant.name, "call_tool", op, "unavailable", started, keys, attempt=attempt)
+
+        if res.is_error:
+            detail = _content_text(res.content)[:300] or "error"
+            return self._finish(
+                turn, grant.name, "call_tool", op, "server_error", started, keys, attempt=attempt, detail=detail
+            )
+
+        envelope = res.structured_content
+        if not isinstance(envelope, dict) or "data" not in envelope:
+            return self._finish(
+                turn, grant.name, "call_tool", op, "server_error", started, keys,
+                attempt=attempt, detail="malformed result",
+            )
+
+        if not self._is_live(turn):
+            # A committed write may still have happened; the record keeps it reconcilable.
+            return self._finish(turn, grant.name, "call_tool", op, "stale_turn", started, keys, attempt=attempt)
+
+        evidence = list(envelope.get("evidence") or [])
+        turn.evidence.extend(evidence)
+        outcome: Outcome = "empty" if envelope.get("empty") else "ok"
+        result = self._finish(turn, grant.name, "call_tool", op, outcome, started, keys, attempt=attempt)
+        result["data"] = envelope["data"]
+        result["evidence"] = evidence
+        return result
+
+    async def _call_tool(self, grant: Grant, turn: TurnState, op: str, arguments: dict[str, Any]):
+        async with self._client_factory(grant.spec, self._headers(turn)) as client:
+            return await client.call_tool(op, arguments, raise_on_error=False)
+
+    # -- helpers -------------------------------------------------------------------------
+
+    def _headers(self, turn: TurnState) -> dict[str, str]:
+        token = issue_internal_token(self.identity, self._token_secret)
+        return {IDENTITY_HEADER: token, "x-finserve-turn": turn.turn_id}
+
+    def _timeout(self, grant: Grant, turn: TurnState) -> float:
+        return max(0.1, min(grant.spec.timeout_s, turn.remaining()))
+
+    def _finish(
+        self,
+        turn: TurnState,
+        router: str,
+        action: str,
+        operation: str | None,
+        outcome: str,
+        started: float,
+        arg_keys: list[str],
+        *,
+        attempt: int = 1,
+        detail: str | None = None,
+    ) -> dict[str, Any]:
+        duration_ms = int((time.perf_counter() - started) * 1000) if started else 0
+        record = CallRecord(
+            turn_id=turn.turn_id,
+            router=router,
+            action=action,
+            operation=operation,
+            outcome=outcome,
+            duration_ms=duration_ms,
+            attempt=attempt,
+            arg_keys=arg_keys,
+        )
+        turn.calls.append(record)
+        _emit_span(record, self.identity.session_id)
+        if self._on_record is not None:
+            try:
+                self._on_record(record)
+            except Exception:  # recording must never break a customer turn
+                log.exception("call record listener failed")
+
+        result: dict[str, Any] = {"router": router, "action": action, "outcome": outcome}
+        if operation:
+            result["operation"] = operation
+        if outcome in GUIDANCE:
+            result["guidance"] = GUIDANCE[outcome]
+        if detail:
+            result["detail"] = detail
+        return result
+
+
+def build_router_tool(grant: Grant, router: SessionRouter) -> RawFunctionTool:
+    """Factory binding one granted router to a LiveKit raw function tool.
+
+    The server URL is bound through the grant's spec; the model only supplies RouterInput.
+    """
+
+    async def invoke(raw_arguments: dict[str, object]) -> str:
+        result = await router.handle(grant.name, dict(raw_arguments))
+        return json.dumps(result, default=str, ensure_ascii=False)
+
+    return function_tool(
+        invoke,
+        raw_schema={
+            "name": grant.name,
+            "description": grant.spec.description,
+            "parameters": ROUTER_PARAMETERS,
+        },
+    )
+
+
+def _content_text(content: list[Any]) -> str:
+    return " ".join(getattr(block, "text", "") for block in content or []).strip()
+
+
+def _emit_span(record: CallRecord, session_id: str) -> None:
+    # Allowlisted, non-content attributes only. Argument values and user text are excluded.
+    end_ns = time.time_ns()
+    span = tracer.start_span(
+        f"mcp.{record.action}",
+        start_time=end_ns - record.duration_ms * 1_000_000,
+        attributes={
+            "finserve.session_id": session_id,
+            "finserve.turn_id": record.turn_id,
+            "finserve.router": record.router,
+            "finserve.action": record.action,
+            "finserve.operation": record.operation or "",
+            "finserve.outcome": record.outcome,
+            "finserve.attempt": record.attempt,
+            "finserve.duration_ms": record.duration_ms,
+            "finserve.arg_keys": ",".join(record.arg_keys),
+        },
+    )
+    span.end(end_time=end_ns)

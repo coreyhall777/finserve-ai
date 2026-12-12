@@ -1,0 +1,32 @@
+[project]
+name = "finserve-ai"
+version = "0.1.0"
+description = "FinServe AI loan servicing assistant (Blue Machines FDE assessment)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "livekit-agents~=1.9.2",
+  "livekit-api>=2.0.1",
+  "fastmcp==3.2.3",
+  "fastapi>=0.120",
+  "uvicorn[standard]>=0.38",
+  "httpx>=0.28",
+  "psycopg[binary,pool]>=3.2",
+  "pyjwt>=2.10",
+  "jsonschema>=4.25",
+  "pydantic>=2.11",
+  "opentelemetry-sdk>=1.38",
+  "opentelemetry-exporter-otlp-proto-http>=1.38",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4", "pytest-asyncio>=1.2"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["live: calls paid LiveKit Inference models (run with -m live)"]
+addopts = "-m 'not live'"

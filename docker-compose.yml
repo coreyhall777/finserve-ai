@@ -1,0 +1,77 @@
+# FinServe AI: every service runs here. Only the frontend publishes a host port; the API,
+# mock enterprise APIs, MCP servers and database stay on the private Compose network.
+# The agent worker connects outbound to LiveKit Cloud.
+
+x-python: &python
+  build: .
+  image: finserve-py:dev
+  env_file: .env
+  environment: &python-env
+    DATABASE_URL: postgresql://finserve:finserve@db:5432/finserve
+    MOCK_API_URL: http://mock-api:8200
+    PAYMENT_MCP_URL: http://mcp-payment:8104/mcp
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: finserve
+      POSTGRES_PASSWORD: finserve
+      POSTGRES_DB: finserve
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finserve -d finserve"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  db-init:
+    <<: *python
+    command: ["python", "-m", "db.init"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  mock-api:
+    <<: *python
+    command: ["uvicorn", "mock_api.main:app", "--host", "0.0.0.0", "--port", "8200"]
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+
+  mcp-payment:
+    <<: *python
+    command: ["python", "-m", "servers.payment"]
+    environment:
+      <<: *python-env
+      PAYMENT_MCP_PORT: "8104"
+    depends_on: [mock-api]
+
+  api:
+    <<: *python
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+
+  agent:
+    <<: *python
+    command: ["python", "-m", "app.agent", "start"]
+    depends_on: [mcp-payment, api]
+
+  frontend:
+    build: ./frontend
+    image: finserve-frontend:dev
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
