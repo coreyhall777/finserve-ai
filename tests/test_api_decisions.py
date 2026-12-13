@@ -122,3 +122,20 @@ def test_restricted_profile_and_bad_input():
     anonymous = httpx.Client(base_url=API, timeout=10)
     assert anonymous.post("/api/proposals/prp_0123456789ab/decision",
                           json={"decision": "confirm"}).status_code == 401
+
+
+def test_dashboard_overview_follows_the_profile():
+    priya, _ = signed_in("priya")
+    body = priya.get("/api/dashboard").json()
+    overview = body["overview"]
+    assert {l["product_id"] for l in overview["loans"]["items"]} == {"ln_P4x8q2", "ln_H2m6t1"}
+    assert "cards" not in overview and overview["requests"]["status"] == "ok"
+
+    arjun, _ = signed_in("arjun")
+    overview = arjun.get("/api/dashboard").json()["overview"]
+    assert overview["cards"]["items"][0]["product_label"] == "Platinum Card ••9012"
+    assert {l["product_id"] for l in overview["loans"]["items"]} == {"ln_Q7w3e9"}
+
+    neha, _ = signed_in("neha")
+    body = neha.get("/api/dashboard").json()
+    assert body["overview"] == {} and body["unavailable"]

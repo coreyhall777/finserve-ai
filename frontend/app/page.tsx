@@ -1,7 +1,8 @@
 "use client";
 
-// Sign in, one conversation over text and voice, confirmation and request cards, and the
-// router call trail. Step 5 adds the account dashboard and evidence views.
+// Customer dashboard: account overview, one conversation over text and voice with live
+// captions, answer cards with sources, dispute confirmation and request tracking, the
+// systems consulted each turn, and measured responsiveness.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -10,14 +11,27 @@ import {
   type CallRecord,
   type CardEvent,
   type ChatMessage,
+  type MetricEvent,
   type Proposal,
+  type ResultCard,
   type ServiceRequest,
 } from "@/lib/conversation";
-import { ProposalCard, RequestCard } from "./cards";
+import { ProposalCard, RequestCard, ResultCardView } from "./cards";
+import { EMPTY_SAMPLES, Responsiveness, type Samples } from "./metrics";
+import { AccountOverview, type Overview } from "./overview";
+
+type Dashboard = {
+  customer: { display_name: string; city: string };
+  products: { id: string; product_type: string; display_label: string }[];
+  profile: string;
+  overview: Overview;
+  unavailable: string[];
+};
 
 // The conversation is a list of messages and cards, in arrival order.
 type Entry =
   | { kind: "message"; id: string; m: ChatMessage }
+  | { kind: "result"; id: string; card: ResultCard }
   | { kind: "proposal"; id: string; proposal: Proposal; status: string; busy?: boolean; error?: string | null }
   | { kind: "request"; id: string; request: ServiceRequest; created: boolean | null; refreshing?: boolean };
 
@@ -78,6 +92,9 @@ function applyCard(entries: Entry[], card: CardEvent): Entry[] {
         status: card.status.replace(/^proposal_/, ""),
         busy: false,
       });
+    default:
+      // One card per result type per turn: a repeated lookup in the same turn replaces it.
+      return upsertEntry(entries, { kind: "result", id: `result_${card.turn_id}_${card.type}`, card });
   }
 }
 
@@ -88,12 +105,6 @@ const DECISION_ERRORS: Record<string, { status?: string; message: string }> = {
   "this session is not permitted to file requests": { message: "Filing requests isn't available for this account." },
 };
 
-type Dashboard = {
-  customer: { display_name: string; city: string };
-  products: { id: string; product_type: string; display_label: string }[];
-  profile: string;
-};
-
 const ACCOUNTS = [
   { key: "priya", label: "Priya Raman", note: "Two personal loans" },
   { key: "arjun", label: "Arjun Mehta", note: "Loan and credit card" },
@@ -102,12 +113,12 @@ const ACCOUNTS = [
 
 // What the typing indicator says while a system is being consulted.
 const ACTIVITY: Record<string, string> = {
-  crm_mcp: "Checking your profile",
-  loan_mcp: "Checking your loan",
-  policy_mcp: "Checking the policy",
-  payment_mcp: "Checking your payments",
-  service_mcp: "Preparing your request",
-  card_mcp: "Checking your card",
+  crm_mcp: "your profile",
+  loan_mcp: "your loan",
+  policy_mcp: "the policy",
+  payment_mcp: "your payments",
+  service_mcp: "your request",
+  card_mcp: "your card",
 };
 const PENDING_TIMEOUT_MS = 45_000;
 
@@ -115,6 +126,13 @@ const VOICE_STATE: Partial<Record<AgentState, { label: string; dot: string }>> =
   listening: { label: "Listening", dot: "bg-emerald-500" },
   thinking: { label: "Thinking", dot: "bg-amber-500" },
   speaking: { label: "Speaking", dot: "bg-sky-500" },
+};
+
+const METRIC_SAMPLES: Partial<Record<MetricEvent["metric"], keyof Samples>> = {
+  voice_first_audio: "voiceFirst",
+  voice_ack: "voiceAck",
+  voice_answer: "voiceAnswer",
+  interruption_stop: "interruption",
 };
 
 function TypingIndicator({ label }: { label: string }) {
@@ -151,13 +169,18 @@ export default function Home() {
   const [voice, setVoice] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [input, setInput] = useState("");
-  const [latencies, setLatencies] = useState<number[]>([]);
+  const [samples, setSamples] = useState<Samples>(EMPTY_SAMPLES);
   const [agentState, setAgentState] = useState<AgentState>("initializing");
   const [pending, setPending] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [slowRouter, setSlowRouter] = useState<string | null>(null);
   const conv = useRef<Conversation | null>(null);
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottom = useRef<HTMLDivElement | null>(null);
+
+  const addSample = useCallback((key: keyof Samples, ms: number) => {
+    setSamples((prev) => ({ ...prev, [key]: [...prev[key], Math.round(ms)] }));
+  }, []);
 
   const setWaiting = useCallback((waiting: boolean) => {
     if (pendingTimer.current) clearTimeout(pendingTimer.current);
@@ -165,12 +188,51 @@ export default function Home() {
     setPending(waiting);
   }, []);
 
-  const upsert = useCallback((m: ChatMessage) => {
-    if (m.role === "assistant" && m.text) setWaiting(false);
-    setEntries((prev) => upsertEntry(prev, { kind: "message", id: m.id, m }));
-  }, [setWaiting]);
+  const refreshDashboard = useCallback(async () => {
+    try {
+      setDash(await api<Dashboard>("dashboard"));
+    } catch {
+      /* keep the last overview; the conversation still works */
+    }
+  }, []);
 
-  const onCard = useCallback((card: CardEvent) => setEntries((prev) => applyCard(prev, card)), []);
+  const upsert = useCallback(
+    (m: ChatMessage) => {
+      if (m.role === "assistant" && m.text) setWaiting(false);
+      setEntries((prev) => upsertEntry(prev, { kind: "message", id: m.id, m }));
+    },
+    [setWaiting],
+  );
+
+  const onCard = useCallback(
+    (card: CardEvent) => {
+      setEntries((prev) => applyCard(prev, card));
+      if (card.type === "service_request") void refreshDashboard();
+    },
+    [refreshDashboard],
+  );
+
+  const onMetric = useCallback(
+    (m: MetricEvent) => {
+      if (m.metric === "slow_lookup") {
+        if (!m.turn_id || m.turn_id === conv.current?.turnId) setSlowRouter(m.router ?? null);
+        return;
+      }
+      const key = METRIC_SAMPLES[m.metric];
+      if (key) addSample(key, m.value_ms);
+    },
+    [addSample],
+  );
+
+  const onCall = useCallback(
+    (r: CallRecord) => {
+      setCalls((prev) => [...prev, r]);
+      if (r.action === "call_tool" && (r.outcome === "ok" || r.outcome === "empty")) {
+        addSample("lookups", r.duration_ms);
+      }
+    },
+    [addSample],
+  );
 
   const start = useCallback(async () => {
     const d = await api<Dashboard>("dashboard");
@@ -180,16 +242,20 @@ export default function Home() {
     });
     const c = new Conversation({
       onMessage: upsert,
-      onCall: (r) => setCalls((prev) => [...prev, r]),
-      onTurn: () => setCalls([]),
-      onFirstToken: (ms) => setLatencies((prev) => [...prev, ms]),
+      onCall,
+      onTurn: () => {
+        setCalls([]);
+        setSlowRouter(null);
+      },
+      onFirstToken: (ms) => addSample("text", ms),
       onAgentReady: setAgentReady,
       onAgentState: setAgentState,
       onCard,
+      onMetric,
     });
     conv.current = c;
     await c.connect(s.server_url, s.participant_token);
-  }, [upsert, onCard]);
+  }, [upsert, onCall, onCard, onMetric, addSample]);
 
   useEffect(() => {
     api<Dashboard>("dashboard")
@@ -217,16 +283,15 @@ export default function Home() {
     setCalls([]);
     setVoice(false);
     setWaiting(false);
+    setSamples(EMPTY_SAMPLES);
     setAgentState("initializing");
   }
 
-  async function send(e: React.FormEvent) {
-    e.preventDefault();
-    const text = input.trim();
+  async function sendMessage(text: string) {
     if (!text || !conv.current) return;
-    setInput("");
     setNotice(null);
     setCalls([]);
+    setSlowRouter(null);
     setWaiting(true);
     try {
       const id = await conv.current.sendText(text);
@@ -237,16 +302,24 @@ export default function Home() {
     }
   }
 
+  async function send(e: React.FormEvent) {
+    e.preventDefault();
+    const text = input.trim();
+    setInput("");
+    await sendMessage(text);
+  }
+
   async function decide(proposalId: string, decision: "confirm" | "cancel") {
     setEntries((prev) => patchProposal(prev, proposalId, { busy: true, error: null }));
     try {
-      const r = await api<{ status: string; notified: boolean; changed: boolean }>(`proposals/${proposalId}/decision`, {
-        method: "POST",
-        body: JSON.stringify({ decision }),
-      });
+      const r = await api<{ status: string; notified: boolean; changed: boolean }>(
+        `proposals/${proposalId}/decision`,
+        { method: "POST", body: JSON.stringify({ decision }) },
+      );
       setEntries((prev) => patchProposal(prev, proposalId, { busy: false, status: r.status }));
       if (r.notified) setWaiting(true);
-      else if (r.changed) setNotice("Your decision is saved, but the assistant didn't get the update. Ask it to file the dispute.");
+      else if (r.changed)
+        setNotice("Your decision is saved, but the assistant didn't get the update. Ask it to file the dispute.");
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       const known = DECISION_ERRORS[detail];
@@ -310,6 +383,7 @@ export default function Home() {
     );
   }
 
+  const messages = entries.flatMap((e) => (e.kind === "message" ? [e.m] : []));
   const lastEntry = entries[entries.length - 1];
   const last = lastEntry?.kind === "message" ? lastEntry.m : undefined;
   const streaming = last?.role === "assistant" && !last.final;
@@ -317,22 +391,31 @@ export default function Home() {
   // partial answer): whenever the agent reports it is thinking and nothing is streaming.
   const showTyping = !streaming && (pending || agentState === "thinking");
   const lastCall = calls[calls.length - 1];
-  const activity = (lastCall && ACTIVITY[lastCall.router]) ?? "Thinking";
+  const subject = lastCall ? ACTIVITY[lastCall.router] : undefined;
+  const activity = slowRouter
+    ? `Still checking ${ACTIVITY[slowRouter] ?? "that"}`
+    : subject
+      ? `Checking ${subject}`
+      : "Thinking";
   const voiceState = voice ? VOICE_STATE[agentState] : undefined;
-
-  const p50 = latencies.length
-    ? [...latencies].sort((a, b) => a - b)[Math.floor(latencies.length / 2)]
-    : null;
+  const captionYou = [...messages].reverse().find((m) => m.role === "customer" && m.channel === "voice");
+  const captionAgent = [...messages].reverse().find((m) => m.role === "assistant");
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-6 p-6 lg:grid-cols-[1fr_340px]">
-      <section className="flex h-[85vh] flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
+    <main className="mx-auto grid max-w-[1400px] gap-5 p-5 lg:grid-cols-[290px_minmax(0,1fr)_300px]">
+      <aside className="order-2 lg:order-1">
+        <div className="mb-3 px-1">
+          <div className="text-lg font-semibold">{dash.customer.display_name}</div>
+          <div className="text-xs text-slate-500">{dash.customer.city}</div>
+        </div>
+        <AccountOverview overview={dash.overview} unavailable={dash.unavailable} onAsk={sendMessage} />
+      </aside>
+
+      <section className="order-1 flex h-[88vh] flex-col rounded-xl border border-slate-200 bg-white shadow-sm lg:order-2">
         <header className="flex items-center justify-between border-b border-slate-100 p-4">
           <div>
-            <div className="font-semibold">{dash.customer.display_name}</div>
-            <div className="text-xs text-slate-500">
-              {dash.products.map((p) => p.display_label).join(" · ")}
-            </div>
+            <div className="font-semibold">FinServe assistant</div>
+            <div className="text-xs text-slate-500">Ask by text or voice. Nothing is filed without your confirmation.</div>
           </div>
           <div className="flex items-center gap-3">
             {voiceState ? (
@@ -362,8 +445,29 @@ export default function Home() {
             </button>
           </div>
         </header>
+
+        {voice && (
+          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs" aria-live="polite">
+            <div className="mb-0.5 font-medium text-slate-500">Live captions</div>
+            <div className="truncate text-slate-700">
+              <span className="text-slate-400">You: </span>
+              {captionYou?.text || "…"}
+            </div>
+            <div className="truncate text-slate-700">
+              <span className="text-slate-400">Assistant: </span>
+              {captionAgent?.text || "…"}
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
+          {entries.length === 0 && (
+            <p className="text-sm text-slate-500">
+              Try “Why was my previous EMI different from my current one?” or “What happens if I prepay ₹50,000?”
+            </p>
+          )}
           {entries.map((e) => {
+            if (e.kind === "result") return <ResultCardView key={e.id} card={e.card} />;
             if (e.kind === "proposal") {
               return (
                 <ProposalCard
@@ -391,7 +495,7 @@ export default function Home() {
             return (
               <div key={e.id} className={m.role === "customer" ? "text-right" : ""}>
                 <div
-                  className={`inline-block max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm ${
+                  className={`inline-block max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-left text-sm ${
                     m.role === "customer" ? "bg-slate-900 text-white" : "bg-slate-100"
                   } ${m.final ? "" : "opacity-70"}`}
                 >
@@ -409,7 +513,7 @@ export default function Home() {
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about your loans or payments…"
+            placeholder="Ask about your loans, payments or card…"
             className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
           />
           <button className="rounded-lg bg-slate-900 px-4 text-sm font-medium text-white" disabled={!agentReady}>
@@ -418,16 +522,16 @@ export default function Home() {
         </form>
       </section>
 
-      <aside className="space-y-4">
+      <aside className="order-3 space-y-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h2 className="mb-2 text-sm font-semibold">Systems used this turn</h2>
           {calls.length === 0 && <p className="text-xs text-slate-500">No lookups yet.</p>}
           <ul className="space-y-1.5">
             {calls.map((c, i) => (
-              <li key={i} className="flex justify-between font-mono text-xs">
-                <span>
+              <li key={i} className="flex justify-between gap-2 font-mono text-xs">
+                <span className="truncate">
                   {c.router}.{c.operation ?? c.action}
-                  {c.attempt > 1 ? ` (retry)` : ""}
+                  {c.attempt > 1 ? " (retry)" : ""}
                 </span>
                 <span className={c.outcome === "ok" || c.outcome === "empty" ? "text-emerald-700" : "text-red-600"}>
                   {c.outcome} · {c.duration_ms}ms
@@ -436,13 +540,7 @@ export default function Home() {
             ))}
           </ul>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-sm">
-          <div className="font-semibold text-slate-900">Text responsiveness</div>
-          <div>Send → first answer token, this session</div>
-          <div className="mt-1 font-mono">
-            n={latencies.length} {p50 !== null ? `p50=${p50}ms` : ""}
-          </div>
-        </div>
+        <Responsiveness samples={samples} />
       </aside>
     </main>
   );

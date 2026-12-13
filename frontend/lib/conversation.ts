@@ -28,6 +28,8 @@ export type CallRecord = {
   attempt: number;
 };
 
+export type Evidence = { source: string; id: string; version: number | null; as_of: string };
+
 export type Proposal = {
   proposal_id: string;
   status: string;
@@ -35,6 +37,8 @@ export type Proposal = {
   subject_id: string;
   product_label: string;
   amount: string;
+  contested: "debit" | "bounce_charge" | "card_transaction";
+  item_amount: string;
   occurred_on: string;
   description: string;
   reason: string;
@@ -50,14 +54,45 @@ export type ServiceRequest = {
   subject_type: string;
   subject_id: string;
   amount: string;
+  opened_on: string;
   created_at: string;
   updated_at: string;
+};
+
+export type ResultKind =
+  | "emi_change"
+  | "prepayment"
+  | "foreclosure"
+  | "payments"
+  | "loans"
+  | "card_account"
+  | "card_transactions"
+  | "policy";
+
+// Verified tool results rendered as cards; items keep the backend's field names.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type ResultItem = Record<string, any>;
+
+export type ResultCard = {
+  type: ResultKind;
+  turn_id: string | null;
+  items: ResultItem[];
+  arguments: Record<string, unknown>;
+  evidence: Evidence[];
+};
+
+export type MetricEvent = {
+  metric: "slow_lookup" | "voice_first_audio" | "voice_ack" | "voice_answer" | "interruption_stop";
+  value_ms: number;
+  turn_id?: string | null;
+  router?: string;
 };
 
 export type CardEvent =
   | { type: "dispute_proposal"; turn_id: string | null; proposal: Proposal }
   | { type: "service_request"; turn_id: string | null; request: ServiceRequest; created: boolean | null }
-  | { type: "proposal_status"; turn_id: string | null; proposal_id: string; status: string };
+  | { type: "proposal_status"; turn_id: string | null; proposal_id: string; status: string }
+  | ResultCard;
 
 export type TurnTiming = { turnId: string; sentAt: number; firstTokenMs?: number };
 
@@ -69,6 +104,7 @@ type Handlers = {
   onAgentReady: (ready: boolean) => void;
   onAgentState: (state: AgentState) => void;
   onCard: (card: CardEvent) => void;
+  onMetric: (metric: MetricEvent) => void;
 };
 
 /** LiveKit Agents publishes its state on the agent participant as `lk.agent.state`. */
@@ -108,6 +144,9 @@ export class Conversation {
       // updates for a proposal always apply.
       if (card.type !== "proposal_status" && card.turn_id && this.supersededTurns.has(card.turn_id)) return;
       this.h.onCard(card);
+    });
+    room.registerTextStreamHandler("finserve.metric", async (reader) => {
+      this.h.onMetric(JSON.parse(await reader.readAll()) as MetricEvent);
     });
     room.on(RoomEvent.ParticipantConnected, (p) => this.trackAgent(p));
     room.on(RoomEvent.ParticipantDisconnected, (p) => {
@@ -176,6 +215,10 @@ export class Conversation {
       final: true,
       channel,
     });
+  }
+
+  get turnId(): string | undefined {
+    return this.currentTurn;
   }
 
   async sendText(text: string): Promise<string> {

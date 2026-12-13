@@ -50,7 +50,8 @@ class SessionReferences:
 
     # -- observation ---------------------------------------------------------------------
 
-    def observe(self, router: str, operation: str, arguments: dict[str, Any], data: Any) -> None:
+    def observe(self, router: str, operation: str, arguments: dict[str, Any], data: Any,
+                evidence: list[dict[str, Any]] | None = None) -> None:
         """Record references from one successful call result."""
         if operation in LOAN_OPERATIONS:
             if isinstance(arguments.get("product_id"), str):

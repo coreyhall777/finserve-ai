@@ -6,6 +6,7 @@ API port itself is not published on the host.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -27,7 +28,7 @@ from pydantic import BaseModel
 from .config import settings
 from .decisions import record_decision
 from .identity import IDENTITY_HEADER, Identity, issue_internal_token
-from .registry import PROFILES, allowed_grants
+from .registry import PROFILES, allowed_grants, unavailable_capabilities
 
 log = logging.getLogger("finserve.api")
 
@@ -252,7 +253,42 @@ async def dashboard(ws: Annotated[WebSession, Depends(current)]) -> dict[str, An
         "order by product_type, id",
         ws.customer_id,
     )
-    return {"customer": customer[0], "products": products, "profile": ws.profile}
+    return {"customer": customer[0], "products": products, "profile": ws.profile,
+            "overview": await _overview(ws),
+            "unavailable": unavailable_capabilities(ws.profile)}
+
+
+# Account overview sections: (router, operation that grants it, mock API path, result key).
+OVERVIEW_SECTIONS = {
+    "loans": ("loan_mcp", "get_loan", "/loans", "loans"),
+    "cards": ("card_mcp", "get_card", "/cards", "cards"),
+    "requests": ("service_mcp", "get_request", "/service/requests", "requests"),
+}
+
+
+async def _overview(ws: WebSession) -> dict[str, Any]:
+    """The same systems and permissions the assistant uses, read in parallel.
+
+    A section appears only when the profile grants it. A failing system marks its own
+    section unavailable; the rest of the page still loads.
+    """
+    cfg = settings()
+    grants = {g.spec.name: g.operations for g in allowed_grants(ws.profile)}
+    wanted = {name: spec for name, spec in OVERVIEW_SECTIONS.items()
+              if spec[1] in grants.get(spec[0], set())}
+    headers = {IDENTITY_HEADER: issue_internal_token(_identity(ws), cfg.internal_token_secret)}
+    async with httpx.AsyncClient(base_url=cfg.mock_api_url, headers=headers, timeout=4) as client:
+        responses = await asyncio.gather(*(client.get(spec[2]) for spec in wanted.values()),
+                                         return_exceptions=True)
+    overview: dict[str, Any] = {}
+    for (name, spec), res in zip(wanted.items(), responses):
+        if isinstance(res, httpx.Response) and res.status_code == 200:
+            body = res.json()
+            overview[name] = {"status": "ok", "items": body[spec[3]],
+                              "evidence": body.get("evidence", [])}
+        else:
+            overview[name] = {"status": "unavailable", "items": [], "evidence": []}
+    return overview
 
 
 @app.get("/api/healthz")
