@@ -106,6 +106,13 @@ async def test_failed_payments_last_six_months():
     result = await op(router_for(PRIYA), "payment_mcp", "list_payments", status="failed", months=6)
     assert result["outcome"] == "ok"
     assert sorted(p["reason_code"] for p in result["data"]) == ["R01", "R04"]
+    by_code = {p["reason_code"]: p for p in result["data"]}
+    assert by_code["R01"]["retry"]["status"] == "success"
+    assert by_code["R01"]["retry"]["attempted_at"].startswith("2026-09-12")
+    assert by_code["R01"]["bounce_charge"]["applies"] is True
+    assert by_code["R01"]["bounce_charge"]["total"] == "590.00"
+    assert by_code["R04"]["retry"]["attempted_at"].startswith("2026-10-13")
+    assert by_code["R04"]["bounce_charge"]["applies"] is False
 
 
 async def test_successful_empty_period():
@@ -280,7 +287,10 @@ async def test_loan_dispute_requires_confirmation_and_is_repeat_safe():
     prepared = await op(r, "service_mcp", "prepare_dispute", subject_type="loan_payment",
                         subject_id=payment_id, reason="My account had enough balance that day")
     proposal = prepared["data"]["proposal"]
-    assert proposal["requires_confirmation"] and proposal["amount"] == "15653.41"
+    # An insufficient-funds failure was collected on retry: the bounce charge is contested.
+    assert proposal["requires_confirmation"] and proposal["contested"] == "bounce_charge"
+    assert proposal["amount"] == "590.00" and proposal["item_amount"] == "15653.41"
+    assert proposal["description"] == "Bounce charge for the failed debit of 5 Sep 2026 (insufficient funds)"
 
     blocked = await op(r, "service_mcp", "submit_dispute", proposal_id=proposal["proposal_id"])
     assert blocked["outcome"] == "server_error" and "not_confirmed" in blocked["detail"]
@@ -291,6 +301,9 @@ async def test_loan_dispute_requires_confirmation_and_is_repeat_safe():
     first = await op(r, "service_mcp", "submit_dispute", proposal_id=proposal["proposal_id"])
     again = await op(r, "service_mcp", "submit_dispute", proposal_id=proposal["proposal_id"])
     assert first["data"]["created"] is True and again["data"]["created"] is False
+    filed_request = first["data"]["request"]
+    assert filed_request["request_type"] == "bounce_charge_dispute"
+    assert filed_request["amount"] == "590.00" and filed_request["opened_on"] == "2026-12-10"
     assert first["data"]["request"]["request_id"] == again["data"]["request"]["request_id"]
 
     status = await op(r, "service_mcp", "get_request",

@@ -196,9 +196,25 @@ class SessionRouter:
         if grant is None or operation not in grant.operations:
             return None
         self.begin_turn(f"setup_{uuid.uuid4().hex[:8]}")
+        return await self.app_call(router_name, operation, arguments)
+
+    async def app_call(self, router_name: str, operation: str,
+                       arguments: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """A call made by the application, not the model, within the current turn.
+
+        Same permission, discovery, validation and recording path as model calls. Returns
+        None when the profile does not grant the operation.
+        """
+        grant = self.grants.get(router_name)
+        if grant is None or operation not in grant.operations:
+            return None
         await self.handle(router_name, {"action": "list_tools"})
         return await self.handle(router_name, {"action": "call_tool", "tool_name": operation,
                                                "arguments": arguments or {}})
+
+    @property
+    def current_turn_id(self) -> str | None:
+        return self._current.turn_id if self._current is not None else None
 
     # -- tools ---------------------------------------------------------------------------
 

@@ -42,6 +42,10 @@ class SessionReferences:
         self.requests: OrderedDict[str, str] = OrderedDict()
         self.proposal: str | None = None
         self._proposal_subject: str | None = None
+        # The pending proposal as returned by prepare_dispute, and the turn it was shown in.
+        # A spoken or typed decision only applies in the turn right after it was shown.
+        self.pending: dict[str, Any] | None = None
+        self.turn_seq = 0
         self.loan_in_focus: str | None = None
 
     # -- observation ---------------------------------------------------------------------
@@ -81,12 +85,23 @@ class SessionReferences:
             self.proposal = (f"{d['proposal_id']}: dispute of {d.get('description', d.get('subject_id'))}, "
                              "awaiting the customer's confirmation")
             self._proposal_subject = d.get("subject_id")
+            self.pending = {**d, "turn_seq": self.turn_seq}
         if "request_id" in d and "status" in d:
             _bounded_put(self.requests, d["request_id"],
                          f"{d.get('request_type', 'request')}, status {d['status']}", MAX_REQUESTS)
             if self.proposal and d.get("subject_id") == self._proposal_subject:
-                self.proposal = None
-                self._proposal_subject = None
+                self.clear_proposal()
+
+    def clear_proposal(self) -> None:
+        self.proposal = None
+        self._proposal_subject = None
+        self.pending = None
+
+    def awaiting_decision(self) -> dict[str, Any] | None:
+        """The proposal a short yes or no now refers to: one shown in the previous turn."""
+        if self.pending and self.pending["turn_seq"] == self.turn_seq - 1:
+            return self.pending
+        return None
 
     # -- rendering -----------------------------------------------------------------------
 
@@ -106,7 +121,8 @@ class SessionReferences:
         if self.loan_in_focus:
             label = self.products.get(self.loan_in_focus, "")
             lines.append(f"- Loan the customer is currently discussing: {self.loan_in_focus} "
-                         f"{label}. Use it for loan questions unless they name another loan.")
+                         f"{label}. When a question needs one specific loan and they name none, use this one. "
+                         "Questions about eligibility or options still cover each of their loans.")
         if self.payments:
             lines.append("- Payments seen: " + "; ".join(f"{k} = {v}" for k, v in self.payments.items()))
         if self.transactions:

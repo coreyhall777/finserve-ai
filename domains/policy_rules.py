@@ -93,3 +93,15 @@ def next_charge_free_point(params: dict[str, Any], rate_type: str, emis_paid: in
         if Decimal(str(tier["fee_pct"])) == 0:
             return max(0, int(tier.get("min_emis", 0)) - emis_paid)
     return None
+
+
+def bounce_charge(
+    params: dict[str, Any], *, policy_id: str, version: int, reason_code: str | None,
+) -> ChargeResult:
+    """Charge for one failed installment debit with the bank's `reason_code`."""
+    if reason_code not in params.get("chargeable_reason_codes", []):
+        return ChargeResult(False, "bank or mandate error: no bounce charge",
+                            Decimal(0), Decimal(0), policy_id, version)
+    fee = money(Decimal(str(params.get("bounce_fee", 0))))
+    return ChargeResult(True, "insufficient funds: bounce charge plus GST",
+                        fee, _tax(fee, params), policy_id, version)

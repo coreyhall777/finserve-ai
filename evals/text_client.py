@@ -40,6 +40,8 @@ class TextCustomer:
         self._first_token_at: float | None = None
         self._last_final_at: float | None = None
         self._final = asyncio.Event()
+        self._cookies: dict[str, str] = {}
+        self.cards: list[dict] = []
 
     async def connect(self) -> None:
         async with httpx.AsyncClient(base_url=API, timeout=10) as http:
@@ -47,10 +49,12 @@ class TextCustomer:
             resp = await http.post("/api/sessions")
             resp.raise_for_status()
             session = resp.json()
+            self._cookies = dict(http.cookies)
 
         self.room.on("participant_connected", self._on_participant)
         self.room.register_text_stream_handler("lk.transcription", self._on_transcription)
         self.room.register_text_stream_handler("finserve.calls", self._on_call)
+        self.room.register_text_stream_handler("finserve.card", self._on_card)
         await self.room.connect(session["server_url"], session["participant_token"])
         for p in self.room.remote_participants.values():
             self._on_participant(p)
@@ -82,13 +86,32 @@ class TextCustomer:
             self._calls.append(json.loads(await reader.read_all()))
         asyncio.ensure_future(read())
 
-    async def ask(self, message: str, settle_s: float = 2.5, timeout_s: float = 45) -> TurnResult:
+    def _on_card(self, reader: rtc.TextStreamReader, identity: str) -> None:
+        async def read() -> None:
+            self.cards.append(json.loads(await reader.read_all()))
+        asyncio.ensure_future(read())
+
+    async def press(self, proposal_id: str, decision: str = "confirm") -> tuple[dict, TurnResult]:
+        """Press the confirmation card's button, then collect the agent's follow-up."""
+        self._reset()
+        sent = time.perf_counter()
+        async with httpx.AsyncClient(base_url=API, timeout=10, cookies=self._cookies) as http:
+            resp = await http.post(f"/api/proposals/{proposal_id}/decision", json={"decision": decision})
+        return resp.json(), await self._collect(f"[button:{decision}]", sent, 2.5, 45)
+
+    def _reset(self) -> None:
         self._segments.clear()
         self._calls.clear()
         self._first_token_at = None
         self._final.clear()
+
+    async def ask(self, message: str, settle_s: float = 2.5, timeout_s: float = 45) -> TurnResult:
+        self._reset()
         sent = time.perf_counter()
         await self.room.local_participant.send_text(message, topic="lk.chat")
+        return await self._collect(message, sent, settle_s, timeout_s)
+
+    async def _collect(self, message: str, sent: float, settle_s: float, timeout_s: float) -> TurnResult:
         # Wait for the first final segment, then for a quiet period (tool steps may follow).
         await asyncio.wait_for(self._final.wait(), timeout=timeout_s)
         while True:

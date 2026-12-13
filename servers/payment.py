@@ -30,8 +30,9 @@ async def list_payments(
     """List the customer's loan payment attempts in a recent period, newest first.
 
     Each record has the payment reference, loan reference, due date, attempt time, amount,
-    status and, for failures, the bank's reason. A successful empty list means no payments
-    matched the filter in that period.
+    status and, for failures, the bank's reason, the retry that followed (null if none) and
+    whether a bounce charge applies under the current policy. A successful empty list means
+    no payments matched the filter in that period.
     """
     body = await backend(
         "GET", "/payments", params={"status": status, "months": months, "product_id": product_id}

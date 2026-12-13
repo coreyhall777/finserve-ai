@@ -3,7 +3,8 @@ from __future__ import annotations
 from decimal import Decimal
 
 from db.seed import POLICIES
-from domains.policy_rules import foreclosure_charge, next_charge_free_point, part_prepayment_charge
+from domains.policy_rules import (bounce_charge, foreclosure_charge, next_charge_free_point,
+                                  part_prepayment_charge)
 
 D = Decimal
 PREPAY_V2 = next(p[7] for p in POLICIES if p[0] == "POL-PREPAY" and p[1] == 2)
@@ -42,3 +43,12 @@ def test_foreclosure_tiers():
     assert foreclose("fixed", 36).total == 0
     assert not foreclose("fixed", 8).eligible
     assert next_charge_free_point(FORECLOSE_V2, "fixed", 22) == 14
+
+
+def test_bounce_charge_only_for_insufficient_funds():
+    _, version, *_rest, params, _from, _to = next(p for p in POLICIES if p[0] == "POL-BOUNCE")
+    funds = bounce_charge(params, policy_id="POL-BOUNCE", version=version, reason_code="R01")
+    assert funds.eligible and (funds.fee, funds.tax, funds.total) == (
+        Decimal("500.00"), Decimal("90.00"), Decimal("590.00"))
+    bank = bounce_charge(params, policy_id="POL-BOUNCE", version=version, reason_code="R04")
+    assert not bank.eligible and bank.total == 0

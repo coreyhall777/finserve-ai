@@ -25,6 +25,7 @@ def _env(name: str, default: str | None = None) -> str:
 @dataclass(frozen=True)
 class Settings:
     database_url: str
+    mock_api_url: str
     internal_token_secret: str
     session_secret: str
     demo_date: date
@@ -51,6 +52,7 @@ class Settings:
 def settings() -> Settings:
     return Settings(
         database_url=_env("DATABASE_URL", "postgresql://finserve:finserve@localhost:5432/finserve"),
+        mock_api_url=_env("MOCK_API_URL", "http://mock-api:8200"),
         internal_token_secret=_env("INTERNAL_TOKEN_SECRET", "dev-internal-secret-change-me-0123456789"),
         session_secret=_env("SESSION_SECRET", "dev-session-secret-change-me-0123456789"),
         demo_date=date.fromisoformat(_env("DEMO_DATE", "2026-12-10")),

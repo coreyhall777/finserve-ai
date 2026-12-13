@@ -54,3 +54,18 @@ def test_customer_level_comparison_focuses_the_changed_loan():
         {"product_id": "ln_P4x8q2", "product_label": "Personal Loan ••4821", "difference": "156.83"},
         {"product_id": "ln_H2m6t1", "product_label": "Home Improvement Loan ••7730", "difference": "0.00"}])
     assert r.loan_in_focus == "ln_P4x8q2"
+
+
+def test_decision_applies_only_in_the_turn_after_the_proposal():
+    r = refs()
+    r.turn_seq = 4
+    r.observe("service_mcp", "prepare_dispute", {}, {"proposal": {
+        "proposal_id": "prp_1", "requires_confirmation": True, "subject_id": "pay_1"}})
+    assert r.awaiting_decision() is None  # same turn: the customer has not answered yet
+    r.turn_seq = 5
+    assert r.awaiting_decision()["proposal_id"] == "prp_1"
+    r.turn_seq = 6
+    assert r.awaiting_decision() is None  # a later "yes" may be about something else
+    assert r.pending is not None  # still pending for the button
+    r.clear_proposal()
+    assert r.pending is None and "Pending proposal" not in r.render()

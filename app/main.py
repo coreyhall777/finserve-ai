@@ -7,6 +7,8 @@ API port itself is not published on the host.
 from __future__ import annotations
 
 import json
+import logging
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -14,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
+import httpx
 import jwt
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from livekit import api as lkapi
@@ -22,11 +25,17 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from .config import settings
-from .registry import PROFILES
+from .decisions import record_decision
+from .identity import IDENTITY_HEADER, Identity, issue_internal_token
+from .registry import PROFILES, allowed_grants
+
+log = logging.getLogger("finserve.api")
 
 COOKIE = "fs_session"
 SESSION_TTL = timedelta(hours=8)
 ROOM_TOKEN_TTL = timedelta(minutes=15)
+TOPIC_DECISION = "finserve.decision"
+REQUEST_ID_RE = re.compile(r"^SR-\d{4}-[0-9A-F]{6}$")
 
 # Server-defined demo accounts. The browser picks a key; the server decides identity and
 # profile. Disabled unless DEMO_MODE=true.
@@ -158,6 +167,74 @@ async def create_session(ws: Annotated[WebSession, Depends(current)]) -> dict[st
         "room_name": room_name,
         "session_id": ws.session_id,
     }
+
+
+# -- authorized actions ------------------------------------------------------------------
+
+class DecisionBody(BaseModel):
+    decision: Literal["confirm", "cancel"]
+
+
+def _identity(ws: WebSession) -> Identity:
+    return Identity(customer_id=ws.customer_id, session_id=ws.session_id, profile=ws.profile)
+
+
+@app.post("/api/proposals/{proposal_id}/decision")
+async def decide_proposal(proposal_id: str, body: DecisionBody,
+                          ws: Annotated[WebSession, Depends(current)]) -> dict[str, Any]:
+    """Record the signed-in customer's button decision, then notify the agent worker.
+
+    The decision is stored by the Service Operations system against this customer and
+    session; submission checks it there. The notification only tells the worker to follow
+    up, so a lost notification never files anything by itself.
+    """
+    grants = {g.spec.name: g.operations for g in allowed_grants(ws.profile)}
+    if "submit_dispute" not in grants.get("service_mcp", set()):
+        raise HTTPException(403, "this session is not permitted to file requests")
+    result = await record_decision(_identity(ws), proposal_id, body.decision, "button")
+    if not result.ok:
+        raise HTTPException(result.http_status, result.error)
+    # A repeated click records nothing new, so the worker is not asked to follow up twice.
+    notified = result.changed and await _notify_worker(
+        ws, {"proposal_id": proposal_id, "status": result.status, "session_id": ws.session_id})
+    return {"proposal_id": proposal_id, "status": result.status, "notified": notified,
+            "changed": result.changed}
+
+
+async def _notify_worker(ws: WebSession, payload: dict[str, Any]) -> bool:
+    cfg = settings()
+    rows = await fetch_all("select room_name from sessions where id = %s and customer_id = %s",
+                           ws.session_id, ws.customer_id)
+    if not rows or not cfg.livekit_url:
+        return False
+    try:
+        async with lkapi.LiveKitAPI(cfg.livekit_url, cfg.livekit_api_key, cfg.livekit_api_secret) as lk:
+            await lk.room.send_data(lkapi.SendDataRequest(
+                room=rows[0]["room_name"], data=json.dumps(payload).encode(),
+                kind=lkapi.DataPacket.Kind.RELIABLE, topic=TOPIC_DECISION))
+        return True
+    except Exception:  # the decision is stored; the customer can still ask the agent to file
+        log.warning("could not notify the agent worker", exc_info=True)
+        return False
+
+
+@app.get("/api/requests/{request_id}")
+async def get_request(request_id: str, ws: Annotated[WebSession, Depends(current)]) -> dict[str, Any]:
+    """Read one of the signed-in customer's service requests."""
+    if not REQUEST_ID_RE.fullmatch(request_id):
+        raise HTTPException(404, "request not found")
+    cfg = settings()
+    headers = {IDENTITY_HEADER: issue_internal_token(_identity(ws), cfg.internal_token_secret)}
+    try:
+        async with httpx.AsyncClient(base_url=cfg.mock_api_url, timeout=5) as client:
+            res = await client.get(f"/service/requests/{request_id}", headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "service operations unavailable") from exc
+    if res.status_code == 404:
+        raise HTTPException(404, "request not found")
+    if res.status_code != 200:
+        raise HTTPException(503, "service operations unavailable")
+    return res.json()["request"]
 
 
 # -- customer views ----------------------------------------------------------------------
