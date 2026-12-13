@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from livekit.agents import function_tool
+from livekit.agents import RunContext, function_tool
 from livekit.agents.llm import RawFunctionTool
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
@@ -120,6 +120,9 @@ class TurnState:
     calls: list[CallRecord] = field(default_factory=list)
     evidence: list[dict[str, Any]] = field(default_factory=list)
     active: bool = True
+    acknowledged: bool = False      # a lookup ran past the threshold (shown on screen)
+    spoken_ack: bool = False        # the one spoken acknowledgement was played
+    inflight: set[asyncio.Future[Any]] = field(default_factory=set)
 
     def remaining(self) -> float:
         return self.deadline_s - (time.monotonic() - self.started_at)
@@ -150,7 +153,9 @@ class SessionRouter:
         client_factory: ClientFactory = http_client_factory,
         turn_deadline_s: float = 8.0,
         on_record: Callable[[CallRecord], None] | None = None,
-        on_result: Callable[[str, str, dict[str, Any], Any], None] | None = None,
+        on_result: Callable[[str, str, dict[str, Any], Any, list[dict[str, Any]]], None] | None = None,
+        on_slow: Callable[[str, str], None] | None = None,
+        slow_after_s: float = 0.8,
         statements: CustomerStatements | None = None,
     ) -> None:
         self.identity = identity
@@ -160,6 +165,11 @@ class SessionRouter:
         self._turn_deadline_s = turn_deadline_s
         self._on_record = on_record
         self._on_result = on_result
+        self._on_slow = on_slow
+        self.slow_after_s = slow_after_s
+        # Set by the agent while voice is on: slow lookups get one spoken acknowledgement.
+        self.voice_acknowledgements = False
+        self.on_spoken_ack: Callable[[str], None] | None = None
         self._statements = statements
         self._current: TurnState | None = None
 
@@ -172,6 +182,10 @@ class SessionRouter:
     def begin_turn(self, turn_id: str | None = None) -> TurnState:
         if self._current is not None:
             self._current.active = False
+            # Reads still running for the replaced turn are no longer wanted. Writes are
+            # never registered here: a submitted write completes and is reconciled later.
+            for call in list(self._current.inflight):
+                call.cancel()
         self._current = TurnState(
             turn_id=turn_id or f"turn_{uuid.uuid4().hex[:12]}",
             deadline_s=self._turn_deadline_s,
@@ -211,6 +225,25 @@ class SessionRouter:
         await self.handle(router_name, {"action": "list_tools"})
         return await self.handle(router_name, {"action": "call_tool", "tool_name": operation,
                                                "arguments": arguments or {}})
+
+    def acknowledgement_source(self, router_name: str) -> Callable[[int], str | None] | None:
+        """Phrase source for LiveKit's filler scheduler, or None when not in voice mode."""
+        if not self.voice_acknowledgements:
+            return None
+        turn = self._turn()
+
+        def source(_step: int) -> str | None:
+            if turn.spoken_ack or not self._is_live(turn):
+                return None
+            turn.spoken_ack = True
+            if self.on_spoken_ack is not None:
+                try:
+                    self.on_spoken_ack(turn.turn_id)
+                except Exception:
+                    log.exception("spoken acknowledgement listener failed")
+            return ACK_PHRASES.get(router_name, ACK_DEFAULT)
+
+        return source
 
     @property
     def current_turn_id(self) -> str | None:
@@ -305,17 +338,38 @@ class SessionRouter:
         # retried blindly: the service layer resolves them by idempotency key.
         max_attempts = 1 if grant.spec.is_write(op) else 2
         result: dict[str, Any] = {}
-        for attempt in range(1, max_attempts + 1):
-            result = await self._call_once(grant, turn, op, arguments, keys, attempt)
-            retry = (
-                result["outcome"] in RETRYABLE
-                and attempt < max_attempts
-                and turn.remaining() > grant.spec.timeout_s / 2
-                and self._is_live(turn)
-            )
-            if not retry:
-                break
+        ack = self._schedule_acknowledgement(turn, grant.name)
+        try:
+            for attempt in range(1, max_attempts + 1):
+                result = await self._call_once(grant, turn, op, arguments, keys, attempt)
+                retry = (
+                    result["outcome"] in RETRYABLE
+                    and attempt < max_attempts
+                    and turn.remaining() > grant.spec.timeout_s / 2
+                    and self._is_live(turn)
+                )
+                if not retry:
+                    break
+        finally:
+            if ack is not None:
+                ack.cancel()
         return result
+
+    def _schedule_acknowledgement(self, turn: TurnState, router_name: str) -> asyncio.Task[None] | None:
+        """At most one short acknowledgement per turn, when a lookup runs past the threshold."""
+        if self._on_slow is None or turn.acknowledged:
+            return None
+
+        async def fire() -> None:
+            await asyncio.sleep(self.slow_after_s)
+            if self._is_live(turn) and not turn.acknowledged:
+                turn.acknowledged = True
+                try:
+                    self._on_slow(turn.turn_id, router_name)
+                except Exception:
+                    log.exception("acknowledgement listener failed")
+
+        return asyncio.ensure_future(fire())
 
     async def _call_once(
         self,
@@ -327,15 +381,25 @@ class SessionRouter:
         attempt: int,
     ) -> dict[str, Any]:
         started = time.perf_counter()
+        call = asyncio.ensure_future(self._call_tool(grant, turn, op, arguments))
+        if not grant.spec.is_write(op):
+            turn.inflight.add(call)
         try:
-            res = await asyncio.wait_for(
-                self._call_tool(grant, turn, op, arguments), timeout=self._timeout(grant, turn)
-            )
+            res = await asyncio.wait_for(call, timeout=self._timeout(grant, turn))
         except TimeoutError:
             return self._finish(turn, grant.name, "call_tool", op, "timeout", started, keys, attempt=attempt)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if call.cancelled() and not turn.active and (task is None or task.cancelling() == 0):
+                # Cancelled because the customer moved on to a new turn.
+                return self._finish(turn, grant.name, "call_tool", op, "stale_turn", started, keys,
+                                    attempt=attempt)
+            raise
         except Exception as exc:
             log.warning("call failed router=%s op=%s error=%s", grant.name, op, type(exc).__name__)
             return self._finish(turn, grant.name, "call_tool", op, "unavailable", started, keys, attempt=attempt)
+        finally:
+            turn.inflight.discard(call)
 
         if res.is_error:
             detail = _content_text(res.content)[:300] or "error"
@@ -362,7 +426,7 @@ class SessionRouter:
         result["evidence"] = evidence
         if self._on_result is not None:
             try:
-                self._on_result(grant.name, op, arguments, envelope["data"])
+                self._on_result(grant.name, op, arguments, envelope["data"], evidence)
             except Exception:
                 log.exception("result listener failed")
         return result
@@ -429,14 +493,33 @@ class SessionRouter:
         return result
 
 
+ACK_DEFAULT = "One moment, I'm checking that."
+ACK_PHRASES = {
+    "crm_mcp": "One moment, I'm pulling up your details.",
+    "loan_mcp": "One moment, I'm checking your loan.",
+    "policy_mcp": "One moment, I'm checking the policy.",
+    "payment_mcp": "One moment, I'm checking your payments.",
+    "service_mcp": "One moment, I'm working on your request.",
+    "card_mcp": "One moment, I'm checking your card.",
+}
+
+
 def build_router_tool(grant: Grant, router: SessionRouter) -> RawFunctionTool:
     """Factory binding one granted router to a LiveKit raw function tool.
 
     The server URL is bound through the grant's spec; the model only supplies RouterInput.
     """
 
-    async def invoke(raw_arguments: dict[str, object]) -> str:
-        result = await router.handle(grant.name, dict(raw_arguments))
+    async def invoke(raw_arguments: dict[str, object], context: RunContext) -> str:
+        source = (router.acknowledgement_source(grant.name)
+                  if raw_arguments.get("action") == "call_tool" and context is not None else None)
+        if source is None:
+            result = await router.handle(grant.name, dict(raw_arguments))
+        else:
+            # LiveKit plays the phrase only after the session has been idle for the
+            # threshold, so a fast lookup is never acknowledged.
+            async with context.with_filler(source, delay=router.slow_after_s, max_steps=1):
+                result = await router.handle(grant.name, dict(raw_arguments))
         return json.dumps(result, default=str, ensure_ascii=False)
 
     return function_tool(

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from livekit import rtc
@@ -25,11 +26,28 @@ from .session_state import SessionReferences
 from .telemetry import setup_telemetry
 
 log = logging.getLogger("finserve.agent")
+logging.getLogger("finserve").setLevel(logging.INFO)
 
 TOPIC_CALLS = "finserve.calls"
 TOPIC_TURN = "finserve.turn"
 TOPIC_CARD = "finserve.card"
 TOPIC_DECISION = "finserve.decision"  # sent by FastAPI through the LiveKit server API
+TOPIC_METRIC = "finserve.metric"
+metric_log = logging.getLogger("finserve.metric")
+
+# Results shown as cards beside the conversational reply, with their source references.
+RESULT_CARDS = {
+    "compare_emi": "emi_change",
+    "simulate_prepayment": "prepayment",
+    "get_foreclosure_quote": "foreclosure",
+    "list_payments": "payments",
+    "get_payment": "payments",
+    "get_loan": "loans",
+    "get_card": "card_account",
+    "list_transactions": "card_transactions",
+    "search_policy": "policy",
+    "get_terms": "policy",
+}
 RPC_SET_MODE = "finserve.set_mode"
 RETRY_WRITE_OUTCOMES = {"timeout", "unavailable"}
 
@@ -197,8 +215,24 @@ class UiPublisher:
     def record(self, record: CallRecord) -> None:
         self.send(TOPIC_CALLS, record.public())
 
-    def card_for(self, operation: str, data: Any, turn_id: str | None) -> None:
-        """Structured cards for results the customer acts on or keeps."""
+    def metric(self, name: str, value_ms: float, **fields: Any) -> None:
+        """One measurement: shown in the browser and logged for the latency report."""
+        event = {"metric": name, "value_ms": round(value_ms), **fields}
+        # The worker logs JSON lines; these two fields are what evals/latency_report.py reads.
+        metric_log.info("finserve.metric", extra={"finserve_metric": name,
+                                                   "finserve_value_ms": event["value_ms"]})
+        self.send(TOPIC_METRIC, event)
+
+    def card_for(self, operation: str, arguments: dict[str, Any], data: Any,
+                 evidence: list[dict[str, Any]], turn_id: str | None) -> None:
+        """Structured cards for results the customer reads, acts on or keeps."""
+        kind = RESULT_CARDS.get(operation)
+        if kind is not None:
+            items = data if isinstance(data, list) else [data] if data else []
+            if items:
+                self.send(TOPIC_CARD, {"type": kind, "turn_id": turn_id, "items": items,
+                                       "arguments": arguments, "evidence": evidence})
+            return
         if not isinstance(data, dict):
             return
         if operation == "prepare_dispute":
@@ -214,6 +248,61 @@ class UiPublisher:
         elif operation == "get_request" and data.get("request_id"):
             self.send(TOPIC_CARD, {"type": "service_request", "turn_id": turn_id,
                                    "request": data, "created": None})
+
+
+class VoiceMetrics:
+    """Voice timing from session events, reported per turn (voice mode only).
+
+    * voice_first_audio: end of customer speech to the first audible reply. When a slow
+      lookup triggered the spoken acknowledgement, that first audio is the acknowledgement
+      (voice_ack) and the substantive answer is reported separately (voice_answer).
+    * interruption_stop: customer speech onset while the agent speaks, to the agent's
+      playback stopping.
+    """
+
+    MAX_INTERRUPTION_S = 3.0
+
+    def __init__(self, publish: Callable[..., None]) -> None:
+        self._publish = publish
+        self.voice = False
+        self._agent_state = "initializing"
+        self._speech_end: float | None = None
+        self._ack_pending = False
+        self._ack_played = False
+        self._interrupt_at: float | None = None
+
+    def spoken_ack(self, _turn_id: str) -> None:
+        if self._speech_end is not None:
+            self._ack_pending = True
+
+    def on_user_state(self, ev: Any) -> None:
+        if not self.voice:
+            return
+        at = ev.speech_timestamp or ev.created_at
+        if ev.new_state == "speaking":
+            if self._agent_state == "speaking":
+                self._interrupt_at = at
+            self._speech_end = None
+        elif ev.old_state == "speaking":
+            self._speech_end = at
+            self._ack_pending = self._ack_played = False
+
+    def on_agent_state(self, ev: Any) -> None:
+        at = ev.created_at
+        if self.voice and ev.new_state == "speaking" and self._speech_end is not None:
+            delay_ms = (at - self._speech_end) * 1000
+            if self._ack_pending and not self._ack_played:
+                self._ack_played = True
+                self._publish("voice_ack", delay_ms)
+            else:
+                self._publish("voice_answer" if self._ack_played else "voice_first_audio", delay_ms)
+                self._speech_end = None
+        if ev.old_state == "speaking" and ev.new_state != "speaking" and self._interrupt_at is not None:
+            stop_s = at - self._interrupt_at
+            if 0 <= stop_s <= self.MAX_INTERRUPTION_S:
+                self._publish("interruption_stop", stop_s * 1000)
+            self._interrupt_at = None
+        self._agent_state = ev.new_state
 
 
 class _null_context:
@@ -243,9 +332,16 @@ async def entrypoint(ctx: JobContext) -> None:
     refs = SessionReferences(cfg.demo_date, unavailable_capabilities(identity.profile))
     statements = CustomerStatements()
 
-    def on_result(router_name: str, operation: str, arguments: dict[str, Any], data: Any) -> None:
-        refs.observe(router_name, operation, arguments, data)
-        publisher.card_for(operation, data, router.current_turn_id)
+    def on_result(router_name: str, operation: str, arguments: dict[str, Any], data: Any,
+                  evidence: list[dict[str, Any]]) -> None:
+        refs.observe(router_name, operation, arguments, data, evidence)
+        publisher.card_for(operation, arguments, data, evidence, router.current_turn_id)
+
+    def on_slow(turn_id: str, router_name: str) -> None:
+        # Shown in the browser ("Still checking…") in either mode; voice also gets the
+        # spoken acknowledgement through LiveKit's filler scheduler.
+        publisher.send(TOPIC_METRIC, {"metric": "slow_lookup", "turn_id": turn_id,
+                                      "router": router_name, "value_ms": router.slow_after_s * 1000})
 
     router = SessionRouter(
         identity,
@@ -254,8 +350,12 @@ async def entrypoint(ctx: JobContext) -> None:
         turn_deadline_s=cfg.turn_deadline_s,
         on_record=publisher.record,
         on_result=on_result,
+        on_slow=on_slow,
         statements=statements,
     )
+    voice_metrics = VoiceMetrics(
+        lambda name, ms: publisher.metric(name, ms, turn_id=router.current_turn_id))
+    router.on_spoken_ack = voice_metrics.spoken_ack
     # Session setup: the customer's product list, like the dashboard header. Done by the
     # application through the same permissioned router; skipped if CRM is not granted.
     await router.prefetch("crm_mcp", "list_products")
@@ -268,7 +368,10 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=inference.VAD(),
         # Preemptive generation would start tool calls before on_user_turn_completed
         # begins the turn, breaking per-turn discovery. Disabled; latency cost measured.
-        turn_handling={"preemptive_generation": {"enabled": False}},
+        # A shorter minimum interruption makes barge-in stop playback sooner; false
+        # interruptions (noise) resume the reply. Measured as interruption_stop.
+        turn_handling={"preemptive_generation": {"enabled": False},
+                       "interruption": {"min_duration": 0.3}},
         max_tool_steps=6,
     )
 
@@ -284,6 +387,8 @@ async def entrypoint(ctx: JobContext) -> None:
     # Every session starts in text mode: no microphone input, no speech output.
     session.input.set_audio_enabled(False)
     session.output.set_audio_enabled(False)
+    session.on("user_state_changed", voice_metrics.on_user_state)
+    session.on("agent_state_changed", voice_metrics.on_agent_state)
 
     @ctx.room.local_participant.register_rpc_method(RPC_SET_MODE)
     async def set_mode(data: rtc.RpcInvocationData) -> str:
@@ -292,6 +397,8 @@ async def entrypoint(ctx: JobContext) -> None:
         voice = bool(json.loads(data.payload or "{}").get("voice"))
         session.input.set_audio_enabled(voice)
         session.output.set_audio_enabled(voice)
+        router.voice_acknowledgements = voice
+        voice_metrics.voice = voice
         if not voice:
             session.interrupt()
         log.info("mode changed voice=%s", voice)

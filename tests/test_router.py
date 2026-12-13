@@ -9,6 +9,8 @@ import pytest
 
 from app.registry import allowed_grants, UnknownProfile
 from app.router import SessionRouter
+from app.registry import Grant
+from tests.conftest import IDENTITY, SPEC
 
 LIST = {"action": "list_tools"}
 
@@ -185,3 +187,37 @@ def test_tools_are_one_per_granted_router(router):
     schema = tools[0].info.raw_schema
     assert schema["parameters"]["properties"]["action"]["enum"] == ["list_tools", "call_tool"]
     assert "url" not in json.dumps(schema["parameters"]).lower()
+
+
+# -- step 6: slow lookups and interruption -----------------------------------------------
+
+async def test_new_turn_cancels_inflight_read(router, fake):
+    fake.delay_s = 0.4
+    await router.handle("payment_mcp", {"action": "list_tools"})
+    call = asyncio.ensure_future(router.handle(
+        "payment_mcp", {"action": "call_tool", "tool_name": "list_payments", "arguments": {}}))
+    await asyncio.sleep(0.1)
+    router.begin_turn()  # the customer interrupted with a new question
+    result = await asyncio.wait_for(call, timeout=0.3)  # returns at once, not after the delay
+    assert result["outcome"] == "stale_turn"
+
+
+async def test_one_acknowledgement_per_turn_for_slow_lookups(fake):
+    acks: list[str] = []
+    grant = Grant(spec=SPEC, operations=frozenset({"list_payments", "get_payment"}))
+    r = SessionRouter(IDENTITY, [grant], token_secret="test-secret-0123456789abcdef0123456789",
+                      client_factory=fake.factory, turn_deadline_s=3.0,
+                      on_slow=lambda turn_id, _router: acks.append(turn_id), slow_after_s=0.05)
+    turn = r.begin_turn()
+    fake.delay_s = 0.15
+    await r.handle("payment_mcp", {"action": "list_tools"})
+    for _ in range(2):
+        await r.handle("payment_mcp", {"action": "call_tool", "tool_name": "list_payments",
+                                       "arguments": {}})
+    assert acks == [turn.turn_id]
+
+    r.begin_turn()
+    fake.delay_s = 0.0
+    await r.handle("payment_mcp", {"action": "list_tools"})
+    await r.handle("payment_mcp", {"action": "call_tool", "tool_name": "list_payments", "arguments": {}})
+    assert acks == [turn.turn_id]  # a fast turn is not acknowledged
