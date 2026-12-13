@@ -122,8 +122,10 @@ class SessionReferences:
         if self.loan_in_focus:
             label = self.products.get(self.loan_in_focus, "")
             lines.append(f"- Loan the customer is currently discussing: {self.loan_in_focus} "
-                         f"{label}. When a question needs one specific loan and they name none, use this one. "
-                         "Questions about eligibility or options still cover each of their loans.")
+                         f"{label}. Use it only to resolve \"it\", \"that loan\" or \"this loan\", or a "
+                         "question that needs one loan and names none (such as a prepayment amount). "
+                         "Questions about the customer in general (\"am I eligible\", \"what are my "
+                         "options\", \"my loans\") cover all their loans: omit product_id.")
         if self.payments:
             lines.append("- Payments seen: " + "; ".join(f"{k} = {v}" for k, v in self.payments.items()))
         if self.transactions:

@@ -1,0 +1,606 @@
+{
+  "measured_at": "2026-12-13T12:40:32+00:00",
+  "model": "google/gemini-2.5-flash",
+  "prompt_revision": "3f83ddb56c",
+  "repeats": 3,
+  "errors": 0,
+  "summary": {
+    "simple": {
+      "n": 3,
+      "first_token_p50": 1080,
+      "first_token_p95": 1088,
+      "answer_card_p50": null,
+      "answer_card_p95": null,
+      "total_p50": 1138,
+      "model_round_trips_median": 1
+    },
+    "lookup": {
+      "n": 9,
+      "first_token_p50": 2601,
+      "first_token_p95": 3956,
+      "answer_card_p50": 2163,
+      "answer_card_p95": 3430,
+      "total_p50": 2857,
+      "model_round_trips_median": 3
+    },
+    "complex": {
+      "n": 9,
+      "first_token_p50": 2499,
+      "first_token_p95": 3184,
+      "answer_card_p50": 2042,
+      "answer_card_p95": 2753,
+      "total_p50": 2844,
+      "model_round_trips_median": 3
+    }
+  },
+  "backend": {
+    "card_mcp.get_card": {
+      "n": 3,
+      "p50": 314,
+      "p95": 323
+    },
+    "card_mcp.list_tools": {
+      "n": 3,
+      "p50": 68,
+      "p95": 77
+    },
+    "loan_mcp.compare_emi": {
+      "n": 3,
+      "p50": 261,
+      "p95": 268
+    },
+    "loan_mcp.get_foreclosure_quote": {
+      "n": 3,
+      "p50": 263,
+      "p95": 271
+    },
+    "loan_mcp.list_tools": {
+      "n": 9,
+      "p50": 51,
+      "p95": 66
+    },
+    "loan_mcp.simulate_prepayment": {
+      "n": 3,
+      "p50": 269,
+      "p95": 290
+    },
+    "payment_mcp.list_payments": {
+      "n": 3,
+      "p50": 441,
+      "p95": 441
+    },
+    "payment_mcp.list_tools": {
+      "n": 3,
+      "p50": 65,
+      "p95": 68
+    },
+    "policy_mcp.list_tools": {
+      "n": 3,
+      "p50": 55,
+      "p95": 66
+    },
+    "policy_mcp.search_policy": {
+      "n": 3,
+      "p50": 201,
+      "p95": 212
+    }
+  },
+  "runs": [
+    {
+      "case": "clarify",
+      "first_token_ms": 1088,
+      "answer_card_ms": null,
+      "total_ms": 1138,
+      "model_round_trips": 1,
+      "calls": [],
+      "kind": "simple",
+      "repeat": 0
+    },
+    {
+      "case": "policy",
+      "first_token_ms": 2283,
+      "answer_card_ms": 1801,
+      "total_ms": 2411,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "policy_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 55,
+          "attempt": 1
+        },
+        {
+          "router": "policy_mcp",
+          "action": "call_tool",
+          "operation": "search_policy",
+          "outcome": "ok",
+          "duration_ms": 173,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 0
+    },
+    {
+      "case": "failed_payments",
+      "first_token_ms": 2493,
+      "answer_card_ms": 2016,
+      "total_ms": 2857,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "payment_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 51,
+          "attempt": 1
+        },
+        {
+          "router": "payment_mcp",
+          "action": "call_tool",
+          "operation": "list_payments",
+          "outcome": "ok",
+          "duration_ms": 441,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 0
+    },
+    {
+      "case": "emi_change",
+      "first_token_ms": 3184,
+      "answer_card_ms": 2753,
+      "total_ms": 3453,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 55,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "compare_emi",
+          "outcome": "ok",
+          "duration_ms": 268,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 0
+    },
+    {
+      "case": "prepayment",
+      "first_token_ms": 2463,
+      "answer_card_ms": 2039,
+      "total_ms": 3402,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 49,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "simulate_prepayment",
+          "outcome": "ok",
+          "duration_ms": 269,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 0
+    },
+    {
+      "case": "foreclosure",
+      "first_token_ms": 2518,
+      "answer_card_ms": 2050,
+      "total_ms": 2672,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 54,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "get_foreclosure_quote",
+          "outcome": "ok",
+          "duration_ms": 271,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 0
+    },
+    {
+      "case": "card_balance",
+      "first_token_ms": 2796,
+      "answer_card_ms": 2349,
+      "total_ms": 2887,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "card_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 67,
+          "attempt": 1
+        },
+        {
+          "router": "card_mcp",
+          "action": "call_tool",
+          "operation": "get_card",
+          "outcome": "ok",
+          "duration_ms": 314,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 0
+    },
+    {
+      "case": "clarify",
+      "first_token_ms": 1080,
+      "answer_card_ms": null,
+      "total_ms": 1212,
+      "model_round_trips": 1,
+      "calls": [],
+      "kind": "simple",
+      "repeat": 1
+    },
+    {
+      "case": "policy",
+      "first_token_ms": 2268,
+      "answer_card_ms": 1850,
+      "total_ms": 2430,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "policy_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 54,
+          "attempt": 1
+        },
+        {
+          "router": "policy_mcp",
+          "action": "call_tool",
+          "operation": "search_policy",
+          "outcome": "ok",
+          "duration_ms": 201,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 1
+    },
+    {
+      "case": "failed_payments",
+      "first_token_ms": 2601,
+      "answer_card_ms": 2163,
+      "total_ms": 3070,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "payment_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 65,
+          "attempt": 1
+        },
+        {
+          "router": "payment_mcp",
+          "action": "call_tool",
+          "operation": "list_payments",
+          "outcome": "ok",
+          "duration_ms": 441,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 1
+    },
+    {
+      "case": "emi_change",
+      "first_token_ms": 2588,
+      "answer_card_ms": 2101,
+      "total_ms": 2844,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 66,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "compare_emi",
+          "outcome": "ok",
+          "duration_ms": 257,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 1
+    },
+    {
+      "case": "prepayment",
+      "first_token_ms": 2469,
+      "answer_card_ms": 2020,
+      "total_ms": 2891,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 51,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "simulate_prepayment",
+          "outcome": "ok",
+          "duration_ms": 290,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 1
+    },
+    {
+      "case": "foreclosure",
+      "first_token_ms": 2499,
+      "answer_card_ms": 2032,
+      "total_ms": 2628,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 40,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "get_foreclosure_quote",
+          "outcome": "ok",
+          "duration_ms": 217,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 1
+    },
+    {
+      "case": "card_balance",
+      "first_token_ms": 3956,
+      "answer_card_ms": 3430,
+      "total_ms": 4048,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "card_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 68,
+          "attempt": 1
+        },
+        {
+          "router": "card_mcp",
+          "action": "call_tool",
+          "operation": "get_card",
+          "outcome": "ok",
+          "duration_ms": 300,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 1
+    },
+    {
+      "case": "clarify",
+      "first_token_ms": 967,
+      "answer_card_ms": null,
+      "total_ms": 1030,
+      "model_round_trips": 1,
+      "calls": [],
+      "kind": "simple",
+      "repeat": 2
+    },
+    {
+      "case": "policy",
+      "first_token_ms": 2578,
+      "answer_card_ms": 2049,
+      "total_ms": 2699,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "policy_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 66,
+          "attempt": 1
+        },
+        {
+          "router": "policy_mcp",
+          "action": "call_tool",
+          "operation": "search_policy",
+          "outcome": "ok",
+          "duration_ms": 212,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 2
+    },
+    {
+      "case": "failed_payments",
+      "first_token_ms": 2850,
+      "answer_card_ms": 2328,
+      "total_ms": 3265,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "payment_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 68,
+          "attempt": 1
+        },
+        {
+          "router": "payment_mcp",
+          "action": "call_tool",
+          "operation": "list_payments",
+          "outcome": "ok",
+          "duration_ms": 424,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 2
+    },
+    {
+      "case": "emi_change",
+      "first_token_ms": 2485,
+      "answer_card_ms": 2042,
+      "total_ms": 2838,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 62,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "compare_emi",
+          "outcome": "ok",
+          "duration_ms": 261,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 2
+    },
+    {
+      "case": "prepayment",
+      "first_token_ms": 2793,
+      "answer_card_ms": 2241,
+      "total_ms": 3462,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 31,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "simulate_prepayment",
+          "outcome": "ok",
+          "duration_ms": 218,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 2
+    },
+    {
+      "case": "foreclosure",
+      "first_token_ms": 2339,
+      "answer_card_ms": 1899,
+      "total_ms": 2460,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "loan_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 29,
+          "attempt": 1
+        },
+        {
+          "router": "loan_mcp",
+          "action": "call_tool",
+          "operation": "get_foreclosure_quote",
+          "outcome": "ok",
+          "duration_ms": 263,
+          "attempt": 1
+        }
+      ],
+      "kind": "complex",
+      "repeat": 2
+    },
+    {
+      "case": "card_balance",
+      "first_token_ms": 2633,
+      "answer_card_ms": 2228,
+      "total_ms": 2729,
+      "model_round_trips": 3,
+      "calls": [
+        {
+          "router": "card_mcp",
+          "action": "list_tools",
+          "operation": null,
+          "outcome": "ok",
+          "duration_ms": 77,
+          "attempt": 1
+        },
+        {
+          "router": "card_mcp",
+          "action": "call_tool",
+          "operation": "get_card",
+          "outcome": "ok",
+          "duration_ms": 323,
+          "attempt": 1
+        }
+      ],
+      "kind": "lookup",
+      "repeat": 2
+    }
+  ]
+}

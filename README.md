@@ -4,9 +4,12 @@ Loan servicing assistant for the Blue Machines FDE assessment: one LiveKit conve
 across text and voice, with evidence gathered from simulated enterprise systems through
 permissioned MCP routers. All data is fictional and no money moves.
 
-Design: see the architecture document supplied with the assessment. Build status: steps 1-4
-(live integration, enterprise fixtures, routing, loan logic and confirmed disputes)
-complete; see `docs/results/` for the live routing evaluation.
+- Architecture, decisions and trade-offs: [docs/architecture.md](docs/architecture.md)
+- Demo script with expected answers: [docs/demo-script.md](docs/demo-script.md)
+- Measured latency and routing results: [docs/results/latency.md](docs/results/latency.md)
+
+Demo accounts (sign in on the start page): Priya Raman (two loans), Arjun Mehta (loan and
+credit card), Neha Iyer (restricted: policy questions only). Demo date: 10 Dec 2026.
 
 ## Run
 
@@ -30,7 +33,18 @@ docker compose run --rm --no-deps api pytest -q
 # Live routing evaluation (paid LiveKit Inference calls through LiveKit Cloud).
 docker compose run --rm --no-deps api pytest -m live
 docker compose run --rm --no-deps -e ROUTING_REPEATS=2 api python -m evals.routing > docs/results/routing.json
+
+# Text latency (paid): first token, first answer card, backend time per operation.
+docker compose run -T --rm --no-deps -e LATENCY_REPEATS=3 api python -m evals.latency > docs/results/latency-text.json
+
+# Voice latency: use voice in the browser, then summarise what the agent measured.
+docker compose logs agent --no-log-prefix | python3 evals/latency_report.py
+
+# Reset demo data (disputes and requests) at any time.
+docker compose run --rm db-init
 ```
+
+The dashboard's Responsiveness panel shows the same measurements for the current session.
 
 ## Services
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -104,10 +105,14 @@ class FinServeAgent(Agent):
             await self._text_turn(session, ev.text)
 
     async def _text_turn(self, session: AgentSession, text: str) -> None:
+        started = time.perf_counter()
         await session.interrupt()
         await self._start_turn("text", text)
         note = await self._spoken_decision(text, "text")
         session.generate_reply(user_input=text, instructions=note or NOT_GIVEN)
+        metric_log.info("finserve.turn_setup", extra={
+            "finserve_turn_id": self._router.current_turn_id,
+            "finserve_setup_ms": round((time.perf_counter() - started) * 1000)})
 
     # -- decisions on a pending proposal --------------------------------------------------
 
@@ -361,9 +366,22 @@ async def entrypoint(ctx: JobContext) -> None:
     await router.prefetch("crm_mcp", "list_products")
     agent = FinServeAgent(router, publisher, refs, statements)
 
+    model = inference.LLM(cfg.llm_model)
+
+    def on_llm_metrics(m: Any) -> None:
+        # One line per model round trip: where a turn's time goes (see docs/results/latency.md).
+        metric_log.info("finserve.llm_step", extra={
+            "finserve_turn_id": router.current_turn_id,
+            "finserve_ttft_ms": round(m.ttft * 1000), "finserve_duration_ms": round(m.duration * 1000),
+            "finserve_prompt_tokens": m.prompt_tokens, "finserve_cached_tokens": m.prompt_cached_tokens,
+            "finserve_completion_tokens": m.completion_tokens,
+            "finserve_reasoning_tokens": getattr(m, "reasoning_tokens", 0)})
+
+    model.on("metrics_collected", on_llm_metrics)
+
     session: AgentSession = AgentSession(
         stt=inference.STT(cfg.stt_model, language="en"),
-        llm=inference.LLM(cfg.llm_model),
+        llm=model,
         tts=inference.TTS(cfg.tts_model, voice=cfg.tts_voice),
         vad=inference.VAD(),
         # Preemptive generation would start tool calls before on_user_turn_completed

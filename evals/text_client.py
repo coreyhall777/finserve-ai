@@ -27,7 +27,9 @@ class TurnResult:
     answer: str = ""
     first_token_ms: int | None = None
     total_ms: int | None = None
+    card_ms: int | None = None
     calls: list[dict] = field(default_factory=list)
+    cards: list[dict] = field(default_factory=list)
 
 
 class TextCustomer:
@@ -42,6 +44,8 @@ class TextCustomer:
         self._final = asyncio.Event()
         self._cookies: dict[str, str] = {}
         self.cards: list[dict] = []
+        self._turn_cards: list[dict] = []
+        self._first_card_at: float | None = None
 
     async def connect(self) -> None:
         async with httpx.AsyncClient(base_url=API, timeout=10) as http:
@@ -88,7 +92,11 @@ class TextCustomer:
 
     def _on_card(self, reader: rtc.TextStreamReader, identity: str) -> None:
         async def read() -> None:
-            self.cards.append(json.loads(await reader.read_all()))
+            card = json.loads(await reader.read_all())
+            self.cards.append(card)
+            self._turn_cards.append(card)
+            if self._first_card_at is None and card.get("type") not in ("proposal_status",):
+                self._first_card_at = time.perf_counter()
         asyncio.ensure_future(read())
 
     async def press(self, proposal_id: str, decision: str = "confirm") -> tuple[dict, TurnResult]:
@@ -103,6 +111,8 @@ class TextCustomer:
         self._segments.clear()
         self._calls.clear()
         self._first_token_at = None
+        self._first_card_at = None
+        self._turn_cards = []
         self._final.clear()
 
     async def ask(self, message: str, settle_s: float = 2.5, timeout_s: float = 45) -> TurnResult:
@@ -126,6 +136,9 @@ class TextCustomer:
             result.first_token_ms = int((self._first_token_at - sent) * 1000)
         if self._last_final_at:
             result.total_ms = int((self._last_final_at - sent) * 1000)
+        if self._first_card_at:
+            result.card_ms = int((self._first_card_at - sent) * 1000)
+        result.cards = list(self._turn_cards)
         return result
 
     async def close(self) -> None:

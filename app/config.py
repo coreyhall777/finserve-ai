@@ -61,7 +61,7 @@ def settings() -> Settings:
         livekit_api_key=_env("LIVEKIT_API_KEY", ""),
         livekit_api_secret=_env("LIVEKIT_API_SECRET", ""),
         agent_name=_env("AGENT_NAME", "finserve"),
-        llm_model=_env("LLM_MODEL", "openai/gpt-5.4-mini"),
+        llm_model=_env("LLM_MODEL", "google/gemini-2.5-flash"),
         stt_model=_env("STT_MODEL", "deepgram/nova-3"),
         tts_model=_env("TTS_MODEL", "cartesia/sonic-3"),
         tts_voice=_env("TTS_VOICE", "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"),

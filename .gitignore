@@ -8,3 +8,4 @@ frontend/.next/
 docs/results/raw/
 ._*
 .DS_Store
+.vscode/
