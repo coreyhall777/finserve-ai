@@ -57,6 +57,7 @@ export type ServiceRequest = {
   opened_on: string;
   created_at: string;
   updated_at: string;
+  escalated_on?: string | null;
 };
 
 export type ResultKind =

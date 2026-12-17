@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
 
 from app.registry import allowed_grants, UnknownProfile
-from app.router import SessionRouter
+from app.router import SessionRouter, is_transient
 from app.registry import Grant
 from tests.conftest import IDENTITY, SPEC
 
@@ -119,6 +120,59 @@ async def test_timeout_is_retried_once_and_both_attempts_recorded(router, fake):
     assert attempts == [("timeout", 1), ("timeout", 2)]
 
 
+async def test_transient_backend_error_is_retried_once(router, fake):
+    fake.fail_times = 1  # one 503 from the backend, then it recovers
+    await router.handle("payment_mcp", LIST)
+    result = await router.handle("payment_mcp", call("list_payments"))
+    assert result["outcome"] == "ok"
+    attempts = [(c.outcome, c.attempt) for c in router.current.calls if c.action == "call_tool"]
+    assert attempts == [("server_error", 1), ("ok", 2)]
+    assert fake.requests["list_payments"] == 2
+
+
+async def test_persistent_backend_error_stops_after_one_retry(router, fake):
+    fake.fail_times = 5
+    await router.handle("payment_mcp", LIST)
+    result = await router.handle("payment_mcp", call("list_payments"))
+    assert result["outcome"] == "server_error" and result["detail"].startswith("upstream_error")
+    assert fake.requests["list_payments"] == 2  # never a third attempt
+
+
+@pytest.mark.parametrize("message", [
+    "not_found: payment not found",
+    "not_authorized: not your payment",
+    "rejected: outside_window",
+])
+async def test_definite_backend_answers_are_not_retried(router, fake, message):
+    fake.fail_times, fake.fail_message = 5, message
+    await router.handle("payment_mcp", LIST)
+    result = await router.handle("payment_mcp", call("list_payments"))
+    assert result["outcome"] == "server_error"
+    assert fake.requests["list_payments"] == 1
+
+
+async def test_write_is_not_retried_on_a_backend_error(fake):
+    spec = dataclasses.replace(SPEC, writes=frozenset({"list_payments"}))
+    grant = Grant(spec=spec, operations=frozenset({"list_payments"}))
+    r = SessionRouter(IDENTITY, [grant], token_secret="test-secret-0123456789abcdef0123456789",
+                      client_factory=fake.factory, turn_deadline_s=3.0)
+    r.begin_turn()
+    fake.fail_times = 1
+    await r.handle("payment_mcp", LIST)
+    result = await r.handle("payment_mcp", call("list_payments"))
+    assert result["outcome"] == "server_error"
+    assert fake.requests["list_payments"] == 1
+
+
+def test_only_transient_failures_are_retryable():
+    assert is_transient({"outcome": "timeout"}) and is_transient({"outcome": "unavailable"})
+    assert is_transient({"outcome": "server_error", "detail": "upstream_timeout: slow"})
+    assert is_transient({"outcome": "server_error", "detail": "upstream_unavailable: down"})
+    assert not is_transient({"outcome": "server_error", "detail": "rejected: not_confirmed"})
+    assert not is_transient({"outcome": "server_error"})
+    assert not is_transient({"outcome": "ok"}) and not is_transient({"outcome": "empty"})
+
+
 async def test_unreachable_server_is_unavailable(fake):
     from tests.conftest import IDENTITY, SPEC
     from app.registry import Grant
@@ -179,6 +233,19 @@ def test_unavailable_capabilities_are_stated():
     assert unavailable_capabilities("loan_cards") == []
     assert "payment records and failed debits" in unavailable_capabilities("policy_only")
     assert "raising disputes" in unavailable_capabilities("read_only")
+    assert "escalating requests" in unavailable_capabilities("read_only")
+    assert "escalating requests" not in unavailable_capabilities("loan_full")
+
+
+def test_escalation_is_a_write_granted_to_servicing_profiles_only():
+    from app.registry import ROUTERS
+    assert ROUTERS["service_mcp"].is_write("escalate_request")
+    for profile in ("loan_full", "loan_cards"):
+        ops = {g.name: g.operations for g in allowed_grants(profile)}
+        assert "escalate_request" in ops["service_mcp"], profile
+    read_only = {g.name: g.operations for g in allowed_grants("read_only")}
+    assert "escalate_request" not in read_only["service_mcp"]
+    assert "service_mcp" not in {g.name for g in allowed_grants("policy_only")}
 
 
 def test_tools_are_one_per_granted_router(router):

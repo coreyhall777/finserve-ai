@@ -52,6 +52,19 @@ Outcome = Literal[
     "stale_turn",
 ]
 RETRYABLE: frozenset[str] = frozenset({"timeout", "unavailable"})
+# The MCP servers turn a backend that timed out, could not be reached or answered with a
+# non-client error (5xx, 429) into a ToolError whose text starts with one of these codes
+# (servers/common.py: backend). Those are transient, so a read may retry them. Everything
+# else a server reports (not_found, not_authorized, rejected) is a definite answer.
+TRANSIENT_BACKEND_ERRORS: tuple[str, ...] = ("upstream_timeout", "upstream_unavailable", "upstream_error")
+
+
+def is_transient(result: dict[str, Any]) -> bool:
+    """Whether a call result is worth one more attempt (reads only; the caller checks)."""
+    if result.get("outcome") in RETRYABLE:
+        return True
+    return (result.get("outcome") == "server_error"
+            and str(result.get("detail", "")).startswith(TRANSIENT_BACKEND_ERRORS))
 
 
 class RouterInput(BaseModel):
@@ -334,8 +347,9 @@ class SessionRouter:
                 "this conversation. Ask them for the amount instead of assuming one.",
             )
 
-        # Reads get at most one bounded retry inside the turn deadline. Writes are never
-        # retried blindly: the service layer resolves them by idempotency key.
+        # Reads get at most one bounded retry inside the turn deadline, for a timeout, an
+        # unreachable server or a transient backend error. Writes are never retried blindly:
+        # the service layer resolves them by idempotency key.
         max_attempts = 1 if grant.spec.is_write(op) else 2
         result: dict[str, Any] = {}
         ack = self._schedule_acknowledgement(turn, grant.name)
@@ -343,7 +357,7 @@ class SessionRouter:
             for attempt in range(1, max_attempts + 1):
                 result = await self._call_once(grant, turn, op, arguments, keys, attempt)
                 retry = (
-                    result["outcome"] in RETRYABLE
+                    is_transient(result)
                     and attempt < max_attempts
                     and turn.remaining() > grant.spec.timeout_s / 2
                     and self._is_live(turn)

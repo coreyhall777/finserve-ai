@@ -24,6 +24,7 @@ Point at "Systems used this turn": discovery then call, outcome and time for eac
 | Dispute the September one, I had enough balance that day. | Confirmation card: bounce charge ₹590 on the ₹15,653.41 installment; nothing filed yet |
 | (press Confirm and file) | Request card with SR reference; Service requests panel updates |
 | What's the status of my dispute? | Same reference, status submitted |
+| Nobody has called me about it. Please escalate it. | `escalate_request` in the call trail; the request card turns to "Request escalated" (status escalated) and the assistant says a senior case handler contacts you within 2 working days |
 
 ## 3. Voice: follow-ups, interruption, change of intent (Priya), 3 min
 

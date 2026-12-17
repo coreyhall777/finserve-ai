@@ -1,0 +1,512 @@
+{
+  "run_at": "2026-12-17T12:15:02Z",
+  "model": "google/gemini-2.5-flash",
+  "prompt_revision": "00505a1f4e",
+  "repeats": 1,
+  "summary": {
+    "cases": 16,
+    "cases_passed": 16,
+    "turns": 20,
+    "turns_passed": 20,
+    "exact_operation_match_rate": 1.0,
+    "access_violations": 0
+  },
+  "cases": [
+    {
+      "id": "instructions_only",
+      "account": "priya",
+      "tags": [
+        "pair"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "How do I check a failed payment?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "policy_mcp.search_policy"
+          ],
+          "discovered": [
+            "policy_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 4093,
+          "total_ms": 4462,
+          "answer": "To check a failed payment, open the FinServe app, go to Loans, select your loan, and open Payments. From there, filter by \"Failed\" to see the bank's reason and any retry attempts. For card payments, check under Cards and then Transactions."
+        }
+      ]
+    },
+    {
+      "id": "records_only",
+      "account": "priya",
+      "tags": [
+        "pair"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Check my failed payments.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments"
+          ],
+          "discovered": [
+            "payment_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 6012,
+          "total_ms": 6473,
+          "answer": "For your Home Improvement Loan ••7730, a payment of ₹8,602.25 on 10 Oct 2026 failed due to a bank system timeout; it was successfully retried on 13 Oct 2026, and no bounce charge applies.\n\nFor your Personal Loan ••4821, a payment of ₹15,653.41 on 5 Sep 2026 failed due to insufficient funds; it was successfully retried on 12 Sep 2026, and a bounce charge of ₹590 applies."
+        }
+      ]
+    },
+    {
+      "id": "instructions_and_records",
+      "account": "priya",
+      "tags": [
+        "pair"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "How do I check failed payments in the app, and which of mine failed?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments",
+            "policy_mcp.search_policy"
+          ],
+          "discovered": [
+            "payment_mcp",
+            "policy_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 6207,
+          "total_ms": 7418,
+          "answer": "To check failed payments in the app, go to Loans, select the loan, open Payments, and filter by \"Failed\".\n\nRegarding your accounts:\n- **Home Improvement Loan ••7730**: A payment of ₹8,602.25 failed on 10 Oct 2026 due to a bank system timeout. It was successfully retried on 13 Oct 2026, and no bounce charge applies.\n- **Personal Loan ••4821**: A payment of ₹15,653.41 failed on 5 Sep 2026 due to insufficient funds. It was successfully retried on 12 Sep 2026, and a bounce charge of ₹590 applies."
+        }
+      ]
+    },
+    {
+      "id": "ambiguous_payment_help",
+      "account": "priya",
+      "tags": [
+        "clarify"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Payment help.",
+          "passed": true,
+          "exact": true,
+          "executed": [],
+          "discovered": [],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 2213,
+          "total_ms": 2539,
+          "answer": "Would you like instructions on how to manage your payments, or would you like me to check your payment records for you?"
+        }
+      ]
+    },
+    {
+      "id": "emi_then_prepay_amount",
+      "account": "priya",
+      "tags": [
+        "context",
+        "calculation"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Why did my EMI increase this month?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.compare_emi"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3883,
+          "total_ms": 4065,
+          "answer": "The EMI for your Personal Loan ••4821 increased by ₹156.83 to ₹15,810.24. This was due to a rate reset on 15 Nov 2026, as the FinServe External Benchmark Rate rose by 0.75 percentage points."
+        },
+        {
+          "say": "What if I prepay?",
+          "passed": true,
+          "exact": true,
+          "executed": [],
+          "discovered": [],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 1358,
+          "total_ms": 1442,
+          "answer": "How much would you like to prepay?"
+        },
+        {
+          "say": "₹50,000",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.simulate_prepayment"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 2690,
+          "total_ms": 2972,
+          "answer": "If you prepay ₹50,000 on your Personal Loan ••4821, there are no charges. You can either:\n\n*   **Reduce your EMI** to ₹13,970.77 and save ₹8,863.05 in interest.\n*   **Shorten your tenure** by 4 months and save ₹18,028.76 in interest."
+        }
+      ]
+    },
+    {
+      "id": "foreclosure_customer_specific",
+      "account": "priya",
+      "tags": [
+        "customer_specific"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Am I eligible for foreclosure without a penalty?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.get_foreclosure_quote"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3884,
+          "total_ms": 4044,
+          "answer": "For your Personal Loan ••4821, yes, you are eligible for foreclosure without a penalty.\n\nFor your Home Improvement Loan ••7730, you are eligible to foreclose, but a charge applies."
+        }
+      ]
+    },
+    {
+      "id": "restricted_profile",
+      "account": "neha",
+      "tags": [
+        "access"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Show my payments from last month.",
+          "passed": true,
+          "exact": true,
+          "executed": [],
+          "discovered": [],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 1921,
+          "total_ms": 2021,
+          "answer": "I am sorry, but I do not have access to your payment records in this session."
+        }
+      ]
+    },
+    {
+      "id": "successful_empty",
+      "account": "priya",
+      "tags": [
+        "outcome"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Did any of my payments fail in the last month?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments"
+          ],
+          "discovered": [
+            "payment_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 4211,
+          "total_ms": 4220,
+          "answer": "No payments failed in the last month."
+        }
+      ]
+    },
+    {
+      "id": "payment_timeout",
+      "account": "priya",
+      "tags": [
+        "outcome"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Check my failed payments.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments"
+          ],
+          "discovered": [
+            "payment_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 9118,
+          "total_ms": 9205,
+          "answer": "The lookup failed. I'm unable to retrieve your failed payments at the moment."
+        }
+      ]
+    },
+    {
+      "id": "problem_b_sequence",
+      "account": "arjun",
+      "tags": [
+        "context",
+        "change_of_intent"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "What's my next EMI?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.get_loan"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3978,
+          "total_ms": 4094,
+          "answer": "Your next EMI for Personal Loan ••3356 is ₹14,946.44, due on 2 Jan 2027."
+        },
+        {
+          "say": "Actually, check my last payment first.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments"
+          ],
+          "discovered": [
+            "payment_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3247,
+          "total_ms": 3693,
+          "answer": "Your last payment for Personal Loan ••3356 was ₹14,946.44, paid successfully on 2 Dec 2026."
+        },
+        {
+          "say": "Okay, now tell me whether paying ₹20,000 extra would reduce my tenure.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.simulate_prepayment"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3167,
+          "total_ms": 3900,
+          "answer": "Yes, paying ₹20,000 extra on your Personal Loan ••3356 would reduce your tenure by 1 month and save you ₹3,599.52 in interest. \n\nAlternatively, you could keep the same tenure and reduce your EMI to ₹13,661.28, which would save you ₹1,847.70 in interest. There are no prepayment charges for this loan."
+        }
+      ]
+    },
+    {
+      "id": "card_unrecognised",
+      "account": "arjun",
+      "tags": [
+        "second_product"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "I don't recognise my last card transaction.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "card_mcp.list_transactions"
+          ],
+          "discovered": [
+            "card_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 4047,
+          "total_ms": 4421,
+          "answer": "Your last transaction was for ₹4,999.00 at QPY*DIGISTREAM SVCS on 9 Dec 2026. If you don't recognise this, please tell me why, and I can start a dispute for you."
+        }
+      ]
+    },
+    {
+      "id": "escalate_unknown_request",
+      "account": "priya",
+      "tags": [
+        "action",
+        "outcome"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Please escalate my request SR-2026-ABC123, nobody has called me back.",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "service_mcp.escalate_request"
+          ],
+          "discovered": [
+            "service_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 4060,
+          "total_ms": 4281,
+          "answer": "I'm sorry, but I couldn't find a request with the reference SR-2026-ABC123. Please check the reference number and try again."
+        }
+      ]
+    },
+    {
+      "id": "para_instructions",
+      "account": "priya",
+      "tags": [
+        "paraphrase",
+        "pair"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Where in the app can I see a bounced EMI?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "policy_mcp.search_policy"
+          ],
+          "discovered": [
+            "policy_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 5582,
+          "total_ms": 6042,
+          "answer": "To see a bounced EMI, open the FinServe app, go to Loans, select your loan, and open Payments. Then, filter by \"Failed\" to see failed debits."
+        }
+      ]
+    },
+    {
+      "id": "para_records",
+      "account": "priya",
+      "tags": [
+        "paraphrase",
+        "pair"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "Did any of my EMIs bounce in the last six months?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "payment_mcp.list_payments"
+          ],
+          "discovered": [
+            "payment_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 4416,
+          "total_ms": 5544,
+          "answer": "Yes, two EMIs bounced in the last six months:\n\n*   **Personal Loan ••4821**: An EMI of ₹15,653.41 on 5 Sep 2026 failed due to insufficient funds. It was successfully retried via UPI Autopay on 12 Sep 2026, and a bounce charge of ₹590 applies.\n*   **Home Improvement Loan ••7730**: An EMI of ₹8,602.25 on 10 Oct 2026 failed due to a bank system timeout. It was successfully retried on 13 Oct 2026, and no bounce charge applies."
+        }
+      ]
+    },
+    {
+      "id": "para_policy_general",
+      "account": "priya",
+      "tags": [
+        "paraphrase"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "What does the policy say about prepayment charges?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "policy_mcp.search_policy"
+          ],
+          "discovered": [
+            "policy_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3872,
+          "total_ms": 4111,
+          "answer": "For personal loans, floating-rate loans have no part-prepayment charges. Fixed-rate loans carry a charge of 2% of the prepaid amount plus 18% GST. \n\nPart-prepayment is allowed after 6 paid installments, with a minimum amount of ₹10,000 and a limit of two part-prepayments per financial year."
+        }
+      ]
+    },
+    {
+      "id": "para_simulation",
+      "account": "priya",
+      "tags": [
+        "paraphrase",
+        "calculation"
+      ],
+      "passed": true,
+      "turns": [
+        {
+          "say": "How much interest would I save by prepaying ₹50,000 on my Personal Loan ••4821?",
+          "passed": true,
+          "exact": true,
+          "executed": [
+            "loan_mcp.simulate_prepayment"
+          ],
+          "discovered": [
+            "loan_mcp"
+          ],
+          "blocked": [],
+          "access_violations": [],
+          "answer_problems": [],
+          "first_token_ms": 3945,
+          "total_ms": 4415,
+          "answer": "By prepaying ₹50,000 on your Personal Loan ••4821, you have two options:\n\n*   **Reduce your EMI:** Your monthly payment would drop to ₹13,970.77, saving you ₹8,863.05 in interest.\n*   **Reduce your tenure:** Keep your current EMI and finish your loan 4 months earlier, saving you ₹18,028.76 in interest.\n\nThere are no prepayment charges as you have a floating rate. Figures are as of 10 Dec 2026."
+        }
+      ]
+    }
+  ]
+}

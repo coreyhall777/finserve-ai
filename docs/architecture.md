@@ -79,7 +79,10 @@ The model sees one tool per granted router, each taking
   `unknown_operation`, `not_discovered`, `invalid_arguments`, `timeout`, `unavailable`,
   `server_error` or `stale_turn`. The prompt says how to handle each. `empty` (nothing
   found) and `unavailable` (unknown) are never confused.
-- **Bounded retries.** A read gets at most one retry within the 8 s turn deadline. A write
+- **Bounded retries.** A read gets at most one retry within the 8 s turn deadline, for a
+  timeout, an unreachable server or a transient backend error (a 5xx or an upstream
+  timeout reported by the MCP server; a not-found or rejection is a definite answer and is
+  never retried). A write
   is never retried blindly.
 - **Recording.** Each call produces `{router, action, operation, outcome, duration}`. The
   record goes to the UI call trail and to an allowlisted OpenTelemetry span (no argument
@@ -88,10 +91,11 @@ The model sees one tool per granted router, each taking
   profile). Every MCP and mock-system request carries it, and the systems enforce
   ownership themselves.
 
-The routing evaluation (`evals/routing.py`) runs 15 cases. They include similar questions
+The routing evaluation (`evals/routing.py`) runs 16 cases. They include similar questions
 that need different evidence ("How do I check a failed payment?" against "Check my failed
-payments"), restricted profiles, faults and grounding. The last run passed every case
-with no access violations.
+payments"), restricted profiles, faults, grounding and an escalation of a request that does not exist. The last run
+(17 December 2026, after escalation and the 5xx retry were added) passed every case with no access
+violations.
 
 ## 4. Correctness and evidence
 
@@ -125,6 +129,15 @@ One dispute service covers loan debits and card transactions:
    revalidates ownership and inserts once per idempotency key, so a repeat or retry
    returns the existing request. The model reports the verified reference it is given.
 
+**Escalation.** `escalate_request` flags one of the customer's own open requests for a
+senior case handler and records the reason. It needs no proposal, because it files nothing
+new and moves no money: only the status of a request the customer already owns changes.
+It is still a write: the router never retries it, the Service Operations system checks
+ownership and runs the update under a row lock, repeating it returns the request unchanged
+(`escalated: false`), and an escalated request stays open, so the same item cannot be
+disputed twice. The response carries the escalation policy (`POL-ESCALATE`) so the
+assistant states the timeline as written.
+
 ## 6. Reusable platform capability
 
 The reusable capability is the **permissioned routing and action layer**: registry,
@@ -157,8 +170,9 @@ Adding an operation, for example a repayment-statement request:
 - **Least privilege:** the model only sees granted routers and operations; the restricted
   profile (Neha) cannot reach loans, payments or the CRM.
 - **Ownership:** every system checks it on every request, including at submission.
-- **Writes:** need a recorded customer decision tied to the session's active proposal; the
-  model cannot confirm.
+- **Writes:** filing a request needs a recorded customer decision tied to the session's
+  active proposal (escalating one's own open request is the only write without a
+  proposal; see section 5). The model cannot confirm.
 - **Server-only notifications:** decision notifications are accepted only from the server
   SDK (packets from room participants are ignored).
 - **Telemetry:** allowlisted attributes only, no transcripts, audio, names or tool
@@ -170,7 +184,7 @@ Adding an operation, for example a repayment-statement request:
 | Failure | Behaviour |
 |---|---|
 | Slow system | Independent reads continue; after about 800 ms the UI shows "Still checking…" and voice plays one short acknowledgement; the customer can interrupt |
-| Transient read failure | One bounded retry within the turn deadline |
+| Transient read failure (timeout, unreachable server, 5xx from the system) | One bounded retry within the turn deadline; both attempts appear in the call trail |
 | System unavailable | The answer says the lookup failed and never presents unknown as none; other parts of the answer still come through |
 | Write response lost | Submission is repeated once (idempotent); if still unresolved, the assistant says filing is not confirmed |
 | Customer interrupts | Playback stops; the old turn's reads are cancelled and late results and cards are dropped; a submitted write still completes and is reconciled by its key |

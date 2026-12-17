@@ -43,6 +43,24 @@ async def submit_dispute(
 
 
 @server.tool
+async def escalate_request(
+    request_id: Annotated[str, Field(description="Request reference, e.g. SR-2026-1A2B3C. Look it "
+                                                 "up with get_request if the customer has not "
+                                                 "given it.")],
+    reason: Annotated[str, Field(description="Why the customer wants it escalated, in a short "
+                                             "sentence.", min_length=3, max_length=300)],
+) -> dict:
+    """Escalate one of the customer's open service requests to a senior case handler. Changes
+    only that request's status and records the reason; no money moves. Returns the updated
+    request and the escalation policy's timeline, which must be stated as written. Safe to
+    repeat: an already escalated request is returned unchanged with escalated false."""
+    body = await backend("POST", f"/service/requests/{request_id}/escalate",
+                         json={"reason": reason})
+    return envelope({"request": body["request"], "escalated": body["escalated"],
+                     "resolution": body["resolution"]}, body.get("evidence"), empty=False)
+
+
+@server.tool
 async def get_request(
     request_id: Annotated[str | None, Field(description="Request reference, e.g. SR-2026-1A2B3C. "
                                                         "Omit to list recent requests.")] = None,

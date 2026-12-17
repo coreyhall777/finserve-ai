@@ -80,3 +80,10 @@ One dispute flow serves loan debits and card transactions.
 
 `GET /api/requests/{id}` reads one of the signed-in customer's requests.
 
+## Escalation
+
+`service_mcp.escalate_request` flags one of the customer's open requests for a senior case
+handler. It needs no confirmation (nothing new is filed and no money moves), but it is
+owner-checked, idempotent and never retried by the router. The policy that states the
+timeline is `POL-ESCALATE`. Profiles that cannot file disputes (`read_only`) cannot escalate.
+

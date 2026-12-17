@@ -253,6 +253,10 @@ class UiPublisher:
         elif operation == "get_request" and data.get("request_id"):
             self.send(TOPIC_CARD, {"type": "service_request", "turn_id": turn_id,
                                    "request": data, "created": None})
+        elif operation == "escalate_request" and data.get("request"):
+            # Same card id as the filed request, so the existing card updates in place.
+            self.send(TOPIC_CARD, {"type": "service_request", "turn_id": turn_id,
+                                   "request": data["request"], "created": None})
 
 
 class VoiceMetrics:

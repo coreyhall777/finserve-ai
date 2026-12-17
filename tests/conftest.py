@@ -21,6 +21,9 @@ class FakePaymentsServer:
     def __init__(self) -> None:
         self.requests: Counter[str] = Counter()
         self.delay_s = 0.0
+        # list_payments raises this ToolError for the next `fail_times` calls, then recovers.
+        self.fail_times = 0
+        self.fail_message = "upstream_error: status 503"
         self.records: list[dict] = [
             {"payment_id": "pay_a1b2c3d4", "status": "failed", "amount": "15400.00"}
         ]
@@ -32,6 +35,9 @@ class FakePaymentsServer:
             self.requests["list_payments"] += 1
             if self.delay_s:
                 await asyncio.sleep(self.delay_s)
+            if self.fail_times > 0:
+                self.fail_times -= 1
+                raise ToolError(self.fail_message)
             data = [r for r in self.records if status in ("all", r["status"])]
             return {"data": data, "empty": not data, "evidence": [{"source": "payments"}]}
 

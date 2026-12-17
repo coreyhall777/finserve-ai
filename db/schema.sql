@@ -165,3 +165,7 @@ create table if not exists service_requests (
     updated_at          timestamptz not null default now(),
     unique (customer_id, idempotency_key)
 );
+-- Escalation (added after the first release). `create table if not exists` never alters an
+-- existing table, so the columns are added idempotently here and apply to old volumes too.
+alter table service_requests add column if not exists escalated_at timestamptz;
+alter table service_requests add column if not exists escalation_reason text;

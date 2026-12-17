@@ -110,6 +110,7 @@ first byte. Interruption needs at least 0.3 s of speech (the configured minimum)
 
 | Check | Result |
 |---|---|
-| Live routing evaluation (expected vs executed operations) | 15/15 cases, 19/19 turns, exact match 1.0, 0 access violations ([routing.json](routing.json)) |
-| Deterministic tests (router contract, validation, MCP servers, API, disputes, voice metrics) | 172 passed |
+| Live routing evaluation (expected vs executed operations) | 15/15 cases, 19/19 turns, exact match 1.0, 0 access violations ([routing.json](routing.json)), prompt revision `3f83ddb56c` |
+| Same, after adding escalation and the 5xx retry (17 Dec 2026, prompt revision `00505a1f4e`, 16th case added) | 16/16 cases, 20/20 turns, exact match 1.0, 0 access violations ([routing-escalation.json](routing-escalation.json)) |
+| Deterministic tests (router contract, validation, MCP servers, API, disputes, voice metrics) | 172 passed when the latency figures above were recorded; 186 passed on 17 Dec 2026 after escalation and the 5xx retry |
 | Duplicate requests after repeat confirmation or retry | 0 (unique key per customer and idempotency key; repeat-click and retry tests) |

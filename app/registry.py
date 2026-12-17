@@ -120,13 +120,16 @@ ROUTERS: dict[str, RouterSpec] = {
             url_env="SERVICE_MCP_URL",
             description=(
                 "Raise and track service requests for any product: prepare a dispute for a loan "
-                "payment or card transaction, file it after the customer confirms, and check "
-                "request status. Needs a payment or transaction reference from a lookup. Filing "
-                "requires the customer's recorded confirmation. Does not look up payments or "
-                "transactions itself (use payment_mcp or card_mcp first). " + DISCOVERY_RULE
+                "payment or card transaction, file it after the customer confirms, check request "
+                "status, and escalate an open request to a senior case handler. Needs a payment "
+                "or transaction reference from a lookup to raise a dispute, and a request "
+                "reference to check or escalate one. Filing requires the customer's recorded "
+                "confirmation. Does not look up payments or transactions itself (use payment_mcp "
+                "or card_mcp first). " + DISCOVERY_RULE
             ),
-            operations=frozenset({"prepare_dispute", "submit_dispute", "get_request"}),
-            writes=frozenset({"prepare_dispute", "submit_dispute"}),
+            operations=frozenset({"prepare_dispute", "submit_dispute", "get_request",
+                                  "escalate_request"}),
+            writes=frozenset({"prepare_dispute", "submit_dispute", "escalate_request"}),
             timeout_s=4.0,
         ),
         RouterSpec(
@@ -171,8 +174,11 @@ def unavailable_capabilities(profile: str) -> list[str]:
     missing = [spec.capability for name, spec in ROUTERS.items() if name not in granted]
     for name, ops in granted.items():
         absent = ROUTERS[name].operations - ops
-        if name == "service_mcp" and {"prepare_dispute", "submit_dispute"} <= absent:
-            missing.append("raising disputes")
+        if name == "service_mcp":
+            if {"prepare_dispute", "submit_dispute"} <= absent:
+                missing.append("raising disputes")
+            if "escalate_request" in absent:
+                missing.append("escalating requests")
     return missing
 
 

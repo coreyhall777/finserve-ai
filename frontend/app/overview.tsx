@@ -120,7 +120,11 @@ export function AccountOverview({
                 <li key={r.request_id} className="text-xs">
                   <div className="flex justify-between gap-2">
                     <span className="font-mono font-medium text-slate-900">{r.request_id}</span>
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                    <span
+                      className={`rounded-full px-2 py-0.5 ${
+                        r.status === "escalated" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
                       {String(r.status).replace(/_/g, " ")}
                     </span>
                   </div>

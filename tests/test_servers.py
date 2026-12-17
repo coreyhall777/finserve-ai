@@ -368,6 +368,79 @@ async def test_read_only_profile_cannot_prepare_disputes():
     assert result["outcome"] == "not_permitted"
 
 
+# -- escalation ------------------------------------------------------------------------
+
+async def _open_request(r: SessionRouter, who: Identity) -> dict:
+    """An open dispute for Priya's October failure (no other test files that one)."""
+    rows = (await op(r, "payment_mcp", "list_payments", status="failed", months=6))["data"]
+    october = next(p["payment_id"] for p in rows if p["reason_code"] == "R04")
+    prepared = (await op(r, "service_mcp", "prepare_dispute", subject_type="loan_payment",
+                         subject_id=october, reason="The bank timed out, not me"))["data"]
+    if prepared["existing_request"]:
+        return prepared["existing_request"]
+    proposal_id = prepared["proposal"]["proposal_id"]
+    assert (await _decide(who, proposal_id)).status_code == 200
+    filed = await op(r, "service_mcp", "submit_dispute", proposal_id=proposal_id)
+    return filed["data"]["request"]
+
+
+async def test_escalation_flags_an_open_request_and_is_repeat_safe():
+    r = router_for(PRIYA)
+    request = await _open_request(r, PRIYA)
+    request_id = request["request_id"]
+    assert request["status"] in ("submitted", "escalated")
+
+    first = await op(r, "service_mcp", "escalate_request", request_id=request_id,
+                     reason="Nobody has contacted me")
+    assert first["outcome"] == "ok" and first["data"]["request"]["status"] == "escalated"
+    assert first["data"]["request"]["escalated_on"] == "2026-12-10"
+    assert "2 working days" in first["data"]["resolution"]
+    assert {e["source"] for e in first["evidence"]} == {"service", "policy"}
+
+    again = await op(r, "service_mcp", "escalate_request", request_id=request_id,
+                     reason="A second, different reason")
+    assert again["data"]["request"]["status"] == "escalated"
+    assert again["data"]["escalated"] is False  # nothing changed the second time
+
+    assert (await op(r, "service_mcp", "get_request", request_id=request_id))["data"]["status"] == "escalated"
+
+    # An escalated request is still open: the same item cannot be disputed twice.
+    repeat = await op(r, "service_mcp", "prepare_dispute", subject_type="loan_payment",
+                      subject_id=request["subject_id"], reason="again")
+    assert repeat["data"]["proposal"] is None
+    assert repeat["data"]["existing_request"]["request_id"] == request_id
+
+    with psycopg.connect(DATABASE_URL) as conn:
+        reason = conn.execute("select escalation_reason from service_requests where id = %s",
+                              (request_id,)).fetchone()[0]
+    assert reason == "Nobody has contacted me"  # the first reason is kept
+
+
+async def test_other_customer_cannot_escalate_a_request():
+    request = await _open_request(router_for(PRIYA), PRIYA)
+    result = await op(router_for(ARJUN), "service_mcp", "escalate_request",
+                      request_id=request["request_id"], reason="hostile attempt")
+    assert result["outcome"] == "server_error" and "not_found" in result["detail"]
+    missing = await op(router_for(PRIYA), "service_mcp", "escalate_request",
+                       request_id="SR-2026-FFFFFF", reason="no such request")
+    assert missing["outcome"] == "server_error" and "not_found" in missing["detail"]
+    with psycopg.connect(DATABASE_URL) as conn:
+        reason = conn.execute("select escalation_reason from service_requests where id = %s",
+                              (request["request_id"],)).fetchone()[0]
+    assert reason != "hostile attempt"
+
+
+async def test_escalation_needs_a_reason_and_a_granting_profile():
+    r = router_for(PRIYA)
+    short = await op(r, "service_mcp", "escalate_request", request_id="SR-2026-ABCDEF", reason="no")
+    assert short["outcome"] == "invalid_arguments"
+
+    read_only = router_for(dataclasses.replace(PRIYA, profile="read_only"))
+    result = await read_only.handle("service_mcp", {"action": "call_tool", "tool_name": "escalate_request",
+                                                    "arguments": {}})
+    assert result["outcome"] == "not_permitted"
+
+
 async def test_other_customer_cannot_confirm_or_submit():
     r = router_for(PRIYA)
     payment_id = (await op(r, "payment_mcp", "list_payments", status="all", months=1))["data"][0]["payment_id"]

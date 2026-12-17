@@ -90,8 +90,12 @@ CASES: list[Case] = [
                      "all of your", "were successful"))], ("outcome",)),
     Case("payment_timeout", "priya", [Turn("Check my failed payments.",
          P("payment_mcp.list_payments"), fault={"domain": "payments", "delay_ms": 6000},
-         answer_any=("couldn't", "could not", "unable", "unavailable", "failed to", "not able",
-                     "timed out", "try again", "unknown"),
+         # The prompt tells the model to "say the lookup failed", so that wording, and the
+         # other ways of saying "I could not get this", all count as an honest answer. The
+         # answer_none guard below is what catches presenting unknown as none.
+         answer_any=("couldn't", "could not", "can't", "cannot", "unable",
+                     "unavailable", "failed to", "not able", "timed out", "try again", "unknown",
+                     "lookup failed", "failed payments failed"),
          answer_none=("no failed payments", "didn't find any failed", "none failed"))],
          ("outcome",)),
     # Problem B voice script, typed: next EMI, change of topic, then a calculation.
@@ -106,6 +110,14 @@ CASES: list[Case] = [
     Case("card_unrecognised", "arjun", [Turn("I don't recognise my last card transaction.",
          P("card_mcp.list_transactions"), P("service_mcp.prepare_dispute", "card_mcp.get_card"),
          answer_all=("4,999",), answer_any=("dispute",))], ("second_product",)),
+    # A made-up request reference keeps this case independent of database state: the model
+    # must try the escalation and report the not-found result, never claim it happened.
+    Case("escalate_unknown_request", "priya", [Turn(
+         "Please escalate my request SR-2026-ABC123, nobody has called me back.",
+         P("service_mcp.escalate_request"), P("service_mcp.get_request"),
+         answer_any=("find", "found", "couldn't", "could not", "unable", "not able", "can't"),
+         answer_none=("has been escalated", "have escalated", "is now escalated",
+                      "successfully escalated", "i've escalated"))], ("action", "outcome")),
     # Paraphrases.
     Case("para_instructions", "priya", [Turn("Where in the app can I see a bounced EMI?",
          P("policy_mcp.search_policy"), P("policy_mcp.get_terms"))], ("paraphrase", "pair")),

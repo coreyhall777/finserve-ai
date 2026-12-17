@@ -30,7 +30,8 @@ from mock_api.common import (DEMO_DATE, caller, effective_policy, evidence, fetc
 router = APIRouter(prefix="/service", dependencies=[Depends(system("service"))])
 
 PROPOSAL_TTL_MINUTES = 10
-OPEN_STATUSES = ("submitted", "under_review")
+# An escalated request is still open: it blocks a duplicate dispute for the same item.
+OPEN_STATUSES = ("submitted", "under_review", "escalated")
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ def _request_view(row: dict[str, Any]) -> dict[str, Any]:
         "product_id": row["product_id"], "subject_type": row["subject_type"],
         "subject_id": row["subject_id"], "amount": row["amount"], "opened_on": DEMO_DATE,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "escalated_on": DEMO_DATE if row.get("escalated_at") else None,
     })
 
 
@@ -258,6 +260,45 @@ async def list_requests(who: Annotated[Identity, Depends(caller)]) -> dict[str, 
         who.customer_id)
     return {"requests": [_request_view(r) for r in rows],
             "evidence": [evidence("service", "service-requests")]}
+
+
+class EscalateBody(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/requests/{request_id}/escalate")
+async def escalate_request(request_id: str, body: EscalateBody,
+                           who: Annotated[Identity, Depends(caller)]) -> dict[str, Any]:
+    """Flag one of the caller's open requests for a senior case handler.
+
+    Needs no proposal: it changes no money and files nothing new, only the status of a
+    request the customer already owns. Ownership is checked here, the update runs under a
+    row lock, and repeating it returns the request unchanged (escalated: false).
+    """
+    pol = await effective_policy("POL-ESCALATE")
+    async with pool.connection() as conn, conn.transaction():
+        cur = await conn.execute(
+            "select * from service_requests where id = %s and customer_id = %s for update",
+            (request_id, who.customer_id))
+        row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(404, "request not found")
+        escalated = row["status"] != "escalated"
+        if escalated:
+            if row["status"] not in OPEN_STATUSES:
+                raise HTTPException(409, f"request_{row['status']}: only open requests can be escalated")
+            cur = await conn.execute(
+                "update service_requests set status = 'escalated', escalated_at = now(), "
+                "escalation_reason = %s, updated_at = now() where id = %s returning *",
+                (body.reason, request_id))
+            row = await cur.fetchone()
+    return {
+        "request": _request_view(row),
+        "escalated": escalated,
+        "resolution": pol["clause"],
+        "evidence": [evidence("service", request_id),
+                     evidence("policy", pol["id"], pol["version"], pol["valid_from"])],
+    }
 
 
 @router.get("/requests/{request_id}")

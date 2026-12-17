@@ -499,18 +499,26 @@ export function RequestCard({
   refreshing?: boolean;
   onRefresh: () => void;
 }) {
-  const title = created === false ? "Existing request" : created ? "Request filed" : "Service request";
+  const escalated = request.status === "escalated";
+  const title = escalated
+    ? "Request escalated"
+    : created === false
+      ? "Existing request"
+      : created
+        ? "Request filed"
+        : "Service request";
   return (
     <Frame
       title={title}
       tone="emerald"
-      badge={<Badge tone="green">{request.status.replace(/_/g, " ")}</Badge>}
+      badge={<Badge tone={escalated ? "amber" : "green"}>{request.status.replace(/_/g, " ")}</Badge>}
     >
       <div className="mb-2 font-mono text-lg tracking-wide text-slate-900">{request.request_id}</div>
       <dl className="divide-y divide-slate-100">
         <Row label="Type">{requestTypeLabel(request.request_type)}</Row>
         <Row label="Amount disputed">{rupees(request.amount)}</Row>
         <Row label="Opened">{shortDate(request.opened_on ?? request.created_at)}</Row>
+        {request.escalated_on && <Row label="Escalated">{shortDate(request.escalated_on)}</Row>}
       </dl>
       <button
         onClick={onRefresh}

@@ -249,6 +249,11 @@ POLICIES = [
      "you a service request reference immediately and resolves loan disputes within 7 "
      "working days.",
      {"window_days": 120, "resolution_working_days": 7}, date(2025, 4, 1), None),
+    ("POL-ESCALATE", 1, "all", None, "6.4", "Escalating a service request",
+     "You can ask for any open service request to be escalated to a senior case handler. "
+     "FinServe confirms the escalation straight away under the same reference, and a senior "
+     "case handler contacts you within 2 working days.",
+     {"response_working_days": 2}, date(2025, 4, 1), None),
     ("POL-CARD-DISPUTE", 1, "credit_card", None, "C-4.1", "Unrecognised card transactions",
      "Report an unrecognised card transaction within 30 days of posting. FinServe opens a "
      "dispute with a reference immediately. For disputed amounts up to ₹10,000 a temporary "
